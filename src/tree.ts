@@ -709,7 +709,7 @@ export function createBonsaiTreeSystem(
       let parentQuat: THREE.Quaternion;
 
       if (node.parentId === null) {
-        startPos = new THREE.Vector3(0, soilCenterY - 0.008, 0);
+        startPos = new THREE.Vector3(0, soilCenterY - 0.020, 0);
         parentQuat = new THREE.Quaternion();
       } else {
         const pt = transforms.get(node.parentId);
@@ -788,20 +788,37 @@ export function createBonsaiTreeSystem(
     const knotRadii: number[] = [];
 
     const firstTf = transforms.get(chain[0].id)!;
-    knots.push(firstTf.startPos.clone());
-    knotRadii.push(firstTf.baseRadius);
+    if (!isRoot) {
+      knots.push(firstTf.startPos.clone());
+      knotRadii.push(firstTf.baseRadius);
+    }
 
     for (let ci = 0; ci < chain.length; ci++) {
       const node = chain[ci];
       const tf = transforms.get(node.id)!;
       if (isRoot) {
-        // Sinuous downward arch so exposed nebari roots visibly hug and dive into the mossy mound!
-        const pMid = tf.startPos.clone().lerp(tf.endPos, 0.48);
-        pMid.y += 0.0055;
-        const pEnd = tf.endPos.clone();
-        pEnd.y = Math.min(pEnd.y, soilCenterY - 0.014);
-        knots.push(pMid, pEnd);
-        knotRadii.push(tf.baseRadius * 0.68, tf.baseRadius * 0.22);
+        // Compute pure horizontal outward direction in world XZ so trunk tilt NEVER tilts a root upward!
+        const horiz = new THREE.Vector3(tf.endPos.x - tf.startPos.x, 0, tf.endPos.z - tf.startPos.z);
+        if (horiz.lengthSq() < 1e-6) horiz.set(1, 0, 0);
+        horiz.normalize();
+        const rootLen = Math.max(0.038, node.length);
+
+        // 4-point grounded nebari buttress: emerges smoothly from trunk flare, hugs moss, then dives DEEP underground!
+        const p0 = new THREE.Vector3(tf.startPos.x, soilCenterY + 0.004, tf.startPos.z);
+        const p1 = p0.clone().addScaledVector(horiz, rootLen * 0.36);
+        p1.y = soilCenterY - 0.003;
+        const p2 = p0.clone().addScaledVector(horiz, rootLen * 0.74);
+        p2.y = soilCenterY - 0.018;
+        const p3 = p0.clone().addScaledVector(horiz, rootLen * 1.04);
+        p3.y = soilCenterY - 0.038;
+
+        knots.push(p0, p1, p2, p3);
+        knotRadii.push(
+          tf.baseRadius * 1.06,
+          tf.baseRadius * 0.74,
+          tf.baseRadius * 0.44,
+          tf.baseRadius * 0.18,
+        );
       } else {
         knots.push(tf.endPos.clone());
         // Smooth continuous radius across chain joints!
