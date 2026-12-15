@@ -339,14 +339,16 @@ body.mode-water #canvas-root canvas { cursor: pointer; }
 }
 
 .time-row,
-.season-row {
+.season-row,
+.daytime-row {
   display: flex;
   align-items: center;
   gap: 3px;
 }
 
 .speed-btn,
-.season-jump {
+.season-jump,
+.daytime-btn {
   padding: 5px 8px;
   border-radius: 7px;
   border: 1px solid transparent;
@@ -359,7 +361,8 @@ body.mode-water #canvas-root canvas { cursor: pointer; }
 }
 
 .speed-btn:hover,
-.season-jump:hover {
+.season-jump:hover,
+.daytime-btn:hover {
   background: rgba(255, 245, 232, 0.15);
   color: #fff;
 }
@@ -370,14 +373,16 @@ body.mode-water #canvas-root canvas { cursor: pointer; }
   color: #e4ffe9;
 }
 
-.season-jump {
+.season-jump,
+.daytime-btn {
   flex: 1;
   text-align: center;
   font-size: 10.5px;
   padding: 4px 6px;
 }
 
-.season-jump.active {
+.season-jump.active,
+.daytime-btn.active {
   background: rgba(255, 245, 232, 0.18);
   border-color: rgba(255, 245, 232, 0.32);
   color: #fff;

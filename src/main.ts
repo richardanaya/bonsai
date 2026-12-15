@@ -16,6 +16,7 @@ import { createCopperWiringSystem } from './wiring';
 import { createBonsaiToolsAndProps } from './shears';
 import { BonsaiAudio } from './audio';
 import { clearBonsaiState, cloneState, loadBonsaiState, saveBonsaiState } from './storage';
+import { createPhotographicCompositor } from './compositing';
 
 // ---------------------------------------------------------------------------
 // 1. Renderer, Scene & Camera Setup (Physically Accurate ACES Filmic PBR)
@@ -70,6 +71,7 @@ const tree = createBonsaiTreeSystem(scene, pot.soilCenterY, env.tableTopY);
 const wiring = createCopperWiringSystem(scene);
 const tools = createBonsaiToolsAndProps(scene, env.tableTopY);
 const audio = new BonsaiAudio();
+const compositor = createPhotographicCompositor(renderer, scene, camera);
 
 // Apply real-time catch-up if user returned after closing the browser!
 if (loaded.wasRestored && loaded.elapsedRealSeconds > 5 && state.timeSpeed > 0) {
@@ -210,7 +212,8 @@ function jumpToSeason(target: Season) {
     const info = getSeasonInfo(state.totalSimDays, state.dayOfYear);
     tree.simulateGrowth(state, stepD, info);
   }
-  // Set crisp scenic daytime lighting when jumping seasons
+  // Set crisp scenic daytime lighting when jumping seasons & clear stray mid-air leaves
+  if (target !== 'autumn') env.clearFallingLeaves();
   state.hourOfDay = target === 'autumn' ? 15.6 : target === 'winter' ? 11.2 : 10.6;
   seasonInfo = getSeasonInfo(state.totalSimDays, state.dayOfYear);
   env.updateAtmosphere(seasonInfo, state.hourOfDay, 0.016);
@@ -336,6 +339,17 @@ document.querySelectorAll<HTMLButtonElement>('.speed-btn').forEach((btn) => {
 
 document.querySelectorAll<HTMLButtonElement>('.season-jump').forEach((btn) => {
   btn.addEventListener('click', () => jumpToSeason(btn.dataset.season as Season));
+});
+
+document.querySelectorAll<HTMLButtonElement>('.daytime-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const h = Number(btn.dataset.hour);
+    state.hourOfDay = h;
+    env.updateAtmosphere(seasonInfo, state.hourOfDay, 0.016);
+    env.updatePMREM(renderer, seasonInfo, state.hourOfDay);
+    updateHUD();
+    markDirtyAndSave();
+  });
 });
 
 document.querySelectorAll<HTMLButtonElement>('[data-cam]').forEach((btn) => {
@@ -669,6 +683,7 @@ window.addEventListener('resize', () => {
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight);
+  compositor.setSize(window.innerWidth, window.innerHeight, renderer.getPixelRatio());
 });
 
 // Initialize UI button active state to match restored save
@@ -676,9 +691,15 @@ setTool('inspect');
 setTimeSpeed(state.timeSpeed);
 updateHUD();
 
-// Expose clean debug hook for visual QA screenshots
+// Expose clean debug hook for visual QA screenshots across seasons, times of day & actions
 (window as unknown as Record<string, unknown>).__bonsaiDebug = {
   setSeason: (s: Season) => jumpToSeason(s),
+  setHour: (hour: number) => {
+    state.hourOfDay = hour;
+    env.updateAtmosphere(seasonInfo, state.hourOfDay, 0.016);
+    env.updatePMREM(renderer, seasonInfo, state.hourOfDay);
+    updateHUD();
+  },
   setCamera: (p: string) => {
     setCameraPreset(p);
     if (camAnimGoal) {
@@ -689,6 +710,50 @@ updateHUD();
     }
   },
   setTool: (t: ToolMode) => setTool(t),
+  wrapBranch: (nodeId: number, gaugeMm: WireGauge = 1.8) => {
+    const ok = wiring.wrapNode(state, nodeId, gaugeMm);
+    if (ok) {
+      wiring.rebuildWires(state, tree);
+      updateHUD();
+      updateInspector(nodeId);
+    }
+    return ok;
+  },
+  bendBranch: (nodeId: number, axis: [number, number, number], angleRad: number) => {
+    const ok = wiring.bendNode(state, nodeId, new THREE.Vector3(...axis).normalize(), angleRad, tree);
+    if (ok) {
+      tree.rebuildGeometry(state, seasonInfo);
+      wiring.rebuildWires(state, tree);
+      updateInspector(nodeId);
+    }
+    return ok;
+  },
+  hoverTrimBranch: (nodeId: number) => {
+    setTool('trim');
+    const tf = tree.transforms.get(nodeId);
+    if (tf) {
+      hoveredNodeId = nodeId;
+      hoverPoint = tf.midPos.clone();
+      tree.setHighlight(nodeId, 'trim');
+      updateInspector(nodeId);
+    }
+  },
+  pruneBranch: (nodeId: number) => {
+    const ok = tree.pruneNode(state, nodeId, 0.45);
+    if (ok) {
+      tools.triggerSnip();
+      tree.rebuildGeometry(state, seasonInfo);
+      wiring.rebuildWires(state, tree);
+      updateHUD();
+    }
+    return ok;
+  },
+  waterNow: () => {
+    state.soilMoisture = 1.0;
+    pot.triggerWaterSplash(new THREE.Vector3(0, pot.soilCenterY, 0));
+    pot.updatePotState(state.soilMoisture, seasonInfo);
+    updateHUD();
+  },
   fastForwardDays: (days: number) => {
     const steps = Math.max(1, Math.ceil(days / 7));
     const stepD = days / steps;
@@ -784,7 +849,14 @@ function animate(now: number) {
   env.updateAtmosphere(seasonInfo, state.hourOfDay, dt);
   pot.updatePotState(state.soilMoisture, seasonInfo);
   pot.updateEffects(dt);
-  tree.updateFoliageAndAnimation(state, seasonInfo, dt, (pos, col) => env.spawnFallingLeaf(pos, col));
+  tree.updateFoliageAndAnimation(
+    state,
+    seasonInfo,
+    dt,
+    (pos, col) => env.spawnFallingLeaf(pos, col),
+    env.sunLight.position,
+    env.sunLight.color,
+  );
 
   let hoveredDir: THREE.Vector3 | null = null;
   if (activeTool === 'trim' && hoveredNodeId !== null) {
@@ -815,7 +887,8 @@ function animate(now: number) {
     saveBonsaiState(state);
   }
 
-  renderer.render(scene, camera);
+  const focusDistance = camera.position.distanceTo(controls.target);
+  compositor.render(dt, focusDistance, seasonInfo, state.hourOfDay);
 }
 
 requestAnimationFrame(animate);

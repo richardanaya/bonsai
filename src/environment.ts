@@ -10,6 +10,7 @@ export interface OutdoorEnvironment {
   tableTopY: number;
   updateAtmosphere: (seasonInfo: SeasonInfo, hourOfDay: number, dt: number) => void;
   spawnFallingLeaf: (worldPos: THREE.Vector3, color: THREE.Color) => void;
+  clearFallingLeaves: () => void;
   updatePMREM: (renderer: THREE.WebGLRenderer, seasonInfo: SeasonInfo, hourOfDay: number) => void;
 }
 
@@ -114,6 +115,7 @@ export function createOutdoorEnvironment(scene: THREE.Scene): OutdoorEnvironment
     `,
   });
   const skyDome = new THREE.Mesh(skyGeo, skyMat);
+  skyDome.userData.skipAO = true;
   group.add(skyDome);
 
   // Subtle atmospheric depth fog
@@ -262,6 +264,7 @@ export function createOutdoorEnvironment(scene: THREE.Scene): OutdoorEnvironment
   );
   stainMesh.rotation.x = -Math.PI / 2;
   stainMesh.position.set(0, tableTopY + 0.0009, 0);
+  stainMesh.userData.skipAO = true;
   tableGroup.add(stainMesh);
 
   // Table frame apron & sturdy outdoor wood legs
@@ -489,6 +492,7 @@ export function createOutdoorEnvironment(scene: THREE.Scene): OutdoorEnvironment
     fm.rotation.x = -Math.PI / 2;
     fm.position.set(fx, tableTopY + fy, fz);
     fm.receiveShadow = true;
+    fm.userData.skipAO = true;
     tableGroup.add(fm);
     frostPatches.push(fm);
   }
@@ -496,10 +500,24 @@ export function createOutdoorEnvironment(scene: THREE.Scene): OutdoorEnvironment
   // -------------------------------------------------------------------------
   // 6. Seasonal Atmospheric Particles (Snowflakes / Spring Petals / Falling Autumn Leaves)
   // -------------------------------------------------------------------------
+  // Soft circular radial alpha texture for natural soft snowflakes / spring pollen motes (never sharp squares!)
+  const moteCanvas = document.createElement('canvas');
+  moteCanvas.width = 64;
+  moteCanvas.height = 64;
+  const mCtx = moteCanvas.getContext('2d')!;
+  const mGrad = mCtx.createRadialGradient(32, 32, 2, 32, 32, 30);
+  mGrad.addColorStop(0, 'rgba(255,255,255,1.0)');
+  mGrad.addColorStop(0.45, 'rgba(255,255,255,0.65)');
+  mGrad.addColorStop(1, 'rgba(255,255,255,0.0)');
+  mCtx.fillStyle = mGrad;
+  mCtx.fillRect(0, 0, 64, 64);
+  const moteTex = new THREE.CanvasTexture(moteCanvas);
+
   const maxAmbient = 140;
   const ambGeo = new THREE.PlaneGeometry(0.011, 0.011);
   const ambMat = new THREE.MeshBasicMaterial({
     color: '#ffffff',
+    map: moteTex,
     transparent: true,
     opacity: 0.72,
     side: THREE.DoubleSide,
@@ -507,6 +525,7 @@ export function createOutdoorEnvironment(scene: THREE.Scene): OutdoorEnvironment
   });
   const ambMesh = new THREE.InstancedMesh(ambGeo, ambMat, maxAmbient);
   ambMesh.frustumCulled = false;
+  ambMesh.userData.skipAO = true;
   group.add(ambMesh);
 
   const ambData = Array.from({ length: maxAmbient }, (_, i) => ({
@@ -517,28 +536,23 @@ export function createOutdoorEnvironment(scene: THREE.Scene): OutdoorEnvironment
     phase: i * 0.73,
   }));
 
-  // Falling Autumn Maple Leaves (3D instanced leaves that actually settle onto the cedar table!)
+  // Falling Autumn Maple Leaves using our real photographic RGBA Japanese Maple leaf sprite!
   const maxFallen = 75;
-  const leafShape = new THREE.Shape();
-  leafShape.moveTo(0, -0.012);
-  leafShape.lineTo(-0.011, -0.002);
-  leafShape.lineTo(-0.005, 0.002);
-  leafShape.lineTo(-0.010, 0.009);
-  leafShape.lineTo(0, 0.014);
-  leafShape.lineTo(0.010, 0.009);
-  leafShape.lineTo(0.005, 0.002);
-  leafShape.lineTo(0.011, -0.002);
-  leafShape.closePath();
-  const fallenLeafGeo = new THREE.ShapeGeometry(leafShape);
+  const fallenLeafTex = new THREE.TextureLoader().load('./textures/maple-leaf-autumn.webp');
+  fallenLeafTex.colorSpace = THREE.SRGBColorSpace;
+  const fallenLeafGeo = new THREE.PlaneGeometry(0.032, 0.032);
   const fallenLeafMat = new THREE.MeshStandardMaterial({
+    map: fallenLeafTex,
+    alphaTest: 0.42,
     color: '#ffffff',
-    roughness: 0.78,
+    roughness: 0.72,
     side: THREE.DoubleSide,
   });
   const fallenLeafMesh = new THREE.InstancedMesh(fallenLeafGeo, fallenLeafMat, maxFallen);
   fallenLeafMesh.castShadow = true;
   fallenLeafMesh.receiveShadow = true;
   fallenLeafMesh.frustumCulled = false;
+  fallenLeafMesh.userData.skipAO = true;
   group.add(fallenLeafMesh);
 
   const fallenLeaves: FallingParticle[] = [];
@@ -806,6 +820,16 @@ export function createOutdoorEnvironment(scene: THREE.Scene): OutdoorEnvironment
     }
   }
 
+  function clearFallingLeaves() {
+    fallenLeaves.length = 0;
+    for (let i = 0; i < maxFallen; i++) {
+      dummy.scale.set(0, 0, 0);
+      dummy.updateMatrix();
+      fallenLeafMesh.setMatrixAt(i, dummy.matrix);
+    }
+    fallenLeafMesh.instanceMatrix.needsUpdate = true;
+  }
+
   return {
     group,
     sunLight,
@@ -814,6 +838,7 @@ export function createOutdoorEnvironment(scene: THREE.Scene): OutdoorEnvironment
     tableTopY,
     updateAtmosphere,
     spawnFallingLeaf,
+    clearFallingLeaves,
     updatePMREM,
   };
 }

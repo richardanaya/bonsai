@@ -384,6 +384,7 @@ export function createBonsaiPot(scene: THREE.Scene, seed = 42): BonsaiPotSystem 
   });
   const dropMesh = new THREE.InstancedMesh(dropGeo, dropMat, maxDrops);
   dropMesh.frustumCulled = false;
+  dropMesh.userData.skipAO = true;
   group.add(dropMesh);
 
   interface Drop {
