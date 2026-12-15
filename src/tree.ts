@@ -65,14 +65,76 @@ function eulerToQuatTuple(x: number, y: number, z: number): QuatTuple {
   return fromQuat(q);
 }
 
+/** Exact shortest distance between two 3D line segments [p1,q1] and [p2,q2] for branch collision avoidance */
+function segmentToSegmentDist(
+  p1: THREE.Vector3,
+  q1: THREE.Vector3,
+  p2: THREE.Vector3,
+  q2: THREE.Vector3,
+): number {
+  const d1x = q1.x - p1.x;
+  const d1y = q1.y - p1.y;
+  const d1z = q1.z - p1.z;
+  const d2x = q2.x - p2.x;
+  const d2y = q2.y - p2.y;
+  const d2z = q2.z - p2.z;
+  const rx = p1.x - p2.x;
+  const ry = p1.y - p2.y;
+  const rz = p1.z - p2.z;
+
+  const a = d1x * d1x + d1y * d1y + d1z * d1z;
+  const e = d2x * d2x + d2y * d2y + d2z * d2z;
+  const f = d2x * rx + d2y * ry + d2z * rz;
+
+  let s = 0;
+  let t = 0;
+  const EPS = 1e-8;
+
+  if (a <= EPS && e <= EPS) {
+    return Math.hypot(rx, ry, rz);
+  }
+  if (a <= EPS) {
+    t = Math.max(0, Math.min(1, f / e));
+  } else {
+    const c = d1x * rx + d1y * ry + d1z * rz;
+    if (e <= EPS) {
+      s = Math.max(0, Math.min(1, -c / a));
+    } else {
+      const b = d1x * d2x + d1y * d2y + d1z * d2z;
+      const denom = a * e - b * b;
+      if (denom > EPS) {
+        s = Math.max(0, Math.min(1, (b * f - c * e) / denom));
+      } else {
+        s = 0;
+      }
+      t = (b * s + f) / e;
+      if (t < 0) {
+        t = 0;
+        s = Math.max(0, Math.min(1, -c / a));
+      } else if (t > 1) {
+        t = 1;
+        s = Math.max(0, Math.min(1, (b - c) / a));
+      }
+    }
+  }
+
+  const cx = p1.x + d1x * s - (p2.x + d2x * t);
+  const cy = p1.y + d1y * s - (p2.y + d2y * t);
+  const cz = p1.z + d1z * s - (p2.z + d2z * t);
+  return Math.hypot(cx, cy, cz);
+}
+
 const IDENTITY_QUAT: QuatTuple = { x: 0, y: 0, z: 0, w: 1 };
 
 /**
- * Creates a classic ~4-year-old sculptural Moyogi (informal upright) Japanese Maple (Acer palmatum)
- * bonsai with exposed nebari surface roots, graceful S-curve trunk, asymmetric primary limbs,
- * ramified secondary/tertiary twigs, and one initial annealed copper training wire coil on the lower limb!
+ * Creates a unique, randomly seeded young ~1-year-old Japanese Maple (Acer palmatum) sapling ("naegi" whip)
+ * with varied lean, subtle curve, shoot heights/angles, and a slender supple unwired trunk — ready to be
+ * wired with copper and dramatically shaped from the very beginning, growing differently every time!
  */
-export function createInitialBonsaiState(seed = 1088): BonsaiSaveState {
+export function createInitialBonsaiState(
+  seed = Math.floor(Math.random() * 2147483646) + 1,
+): BonsaiSaveState {
+  const rand = seededRandom(seed);
   const nodes: TreeNodeData[] = [];
   let nextId = 1;
 
@@ -80,45 +142,30 @@ export function createInitialBonsaiState(seed = 1088): BonsaiSaveState {
     parentId: number | null;
     attachT?: number;
     euler: [number, number, number];
-    bendEuler?: [number, number, number];
     length: number;
     radius: number;
     order: number;
     ageDays?: number;
-    wired?: boolean;
-    woodSet?: number;
     isRoot?: boolean;
   }): number {
     const id = nextId++;
-    const bendQuat = params.bendEuler
-      ? eulerToQuatTuple(params.bendEuler[0], params.bendEuler[1], params.bendEuler[2])
-      : { ...IDENTITY_QUAT };
     nodes.push({
       id,
       parentId: params.parentId,
       attachT: params.attachT ?? 1.0,
       baseQuat: eulerToQuatTuple(params.euler[0], params.euler[1], params.euler[2]),
-      wireBendQuat: bendQuat,
-      woodSet: params.woodSet ?? 0.28,
+      wireBendQuat: { ...IDENTITY_QUAT },
+      woodSet: 1.0,
       length: params.length,
-      targetLength: params.length * 1.06,
+      targetLength: params.length * (1.12 + rand() * 0.16),
       radius: params.radius,
       order: params.order,
-      ageDays: params.ageDays ?? Math.max(90, 1460 - params.order * 310),
-      vigor: 0.78,
+      ageDays: params.ageDays ?? Math.max(40, 240 - params.order * 70 + Math.floor(rand() * 35)),
+      vigor: 0.86 + rand() * 0.14,
       pruned: false,
       cutAgeDays: 999,
-      budPotential: 0.45,
-      wire: params.wired
-        ? {
-            id: `wire_${id}`,
-            gaugeMm: params.radius > 0.008 ? 2.8 : params.radius > 0.0045 ? 1.8 : 1.0,
-            wrapRadius: params.radius,
-            wrappedAtDay: 1420,
-            pitchFactor: 1.0,
-            handedness: 1,
-          }
-        : null,
+      budPotential: 0.55 + rand() * 0.25,
+      wire: null,
       wireBite: 0,
       seed: seed + id * 137,
       isRoot: params.isRoot,
@@ -126,269 +173,115 @@ export function createInitialBonsaiState(seed = 1088): BonsaiSaveState {
     return id;
   }
 
-  // --- Sculptural S-Curve Moyogi Trunk (5 segments) ---
+  // Randomized sapling personality: lean direction, twist, segment proportions, shoot arrangement
+  const leanSign = rand() > 0.5 ? 1 : -1;
+  const jitter = (amp: number) => (rand() - 0.5) * amp;
+  const baseScale = 0.88 + rand() * 0.24;
+
+  // --- Slender, Supple 1-Year-Old Sapling Trunk Whip (4 bendable segments, ~15–20 cm tall) ---
   const t1 = addNode({
     parentId: null,
-    euler: [0.06, 0.0, -0.26],
-    length: 0.068,
-    radius: 0.0175,
+    euler: [jitter(0.14), jitter(0.35), leanSign * (0.04 + rand() * 0.14) * -1],
+    length: (0.044 + rand() * 0.010) * baseScale,
+    radius: 0.0042 + rand() * 0.0009,
     order: 0,
-    ageDays: 1460,
+    ageDays: 240 + Math.floor(rand() * 50),
   });
   const t2 = addNode({
     parentId: t1,
-    euler: [-0.08, 0.14, 0.48],
-    length: 0.066,
-    radius: 0.0132,
+    euler: [jitter(0.18), jitter(0.35), leanSign * (0.06 + rand() * 0.18)],
+    length: (0.042 + rand() * 0.010) * baseScale,
+    radius: 0.0034 + rand() * 0.0007,
     order: 0,
-    ageDays: 1380,
+    ageDays: 195 + Math.floor(rand() * 40),
   });
   const t3 = addNode({
     parentId: t2,
-    euler: [0.09, -0.18, -0.44],
-    length: 0.058,
-    radius: 0.0098,
+    euler: [jitter(0.18), jitter(0.35), leanSign * -(0.05 + rand() * 0.16)],
+    length: (0.038 + rand() * 0.010) * baseScale,
+    radius: 0.0027 + rand() * 0.0005,
     order: 0,
-    ageDays: 1240,
+    ageDays: 145 + Math.floor(rand() * 35),
   });
   const t4 = addNode({
     parentId: t3,
-    euler: [-0.06, 0.15, 0.30],
-    length: 0.048,
-    radius: 0.0068,
+    euler: [jitter(0.18), jitter(0.35), leanSign * (0.04 + rand() * 0.14)],
+    length: (0.032 + rand() * 0.010) * baseScale,
+    radius: 0.0020 + rand() * 0.0004,
     order: 0,
-    ageDays: 1080,
-  });
-  const t5 = addNode({
-    parentId: t4,
-    euler: [0.08, -0.1, -0.18],
-    length: 0.036,
-    radius: 0.0042,
-    order: 0,
-    ageDays: 860,
+    ageDays: 95 + Math.floor(rand() * 30),
   });
 
-  // --- Exposed Nebari Surface Roots gripping the mossy mound ---
-  const rootConfigs: Array<[number, number, number, number, number]> = [
-    [1.36, 0.25, 0.0, 0.048, 0.0085],
-    [1.38, 1.55, 0.0, 0.044, 0.0078],
-    [1.42, 2.75, 0.0, 0.052, 0.0082],
-    [1.35, 3.95, 0.0, 0.046, 0.0074],
-    [1.40, 5.15, 0.0, 0.042, 0.0072],
-  ];
-  for (const [rx, ry, rz, len, rad] of rootConfigs) {
+  // --- Randomized Young Surface Roots (anchored deep underground, thickening into unique nebari) ---
+  const rootCount = 4 + Math.floor(rand() * 3); // 4..6 roots
+  const rootBaseYaw = rand() * Math.PI * 2;
+  for (let ri = 0; ri < rootCount; ri++) {
+    const yaw = rootBaseYaw + (ri / rootCount) * Math.PI * 2 + jitter(0.45);
     addNode({
       parentId: t1,
-      attachT: 0.06,
-      euler: [rx, ry, rz],
-      length: len,
-      radius: rad,
+      attachT: 0.08,
+      euler: [1.45, yaw, 0.0],
+      length: 0.025 + rand() * 0.010,
+      radius: 0.0028 + rand() * 0.0008,
       order: 1,
-      ageDays: 1460,
+      ageDays: 250,
       isRoot: true,
     });
   }
 
-  // Helper to build organic forked twig pad at the end of a primary branch
-  function buildFoliagePad(
-    parentId: number,
-    baseRad: number,
-    yawOffset: number,
-    spreadScale = 1.0,
-  ) {
-    const s1 = addNode({
-      parentId,
-      attachT: 0.62,
-      euler: [0.34, yawOffset + 0.58, -0.25],
-      length: 0.044 * spreadScale,
-      radius: baseRad * 0.68,
-      order: 2,
-    });
-    const s2 = addNode({
-      parentId,
-      attachT: 1.0,
-      euler: [0.22, yawOffset - 0.36, 0.18],
-      length: 0.048 * spreadScale,
-      radius: baseRad * 0.66,
-      order: 2,
-    });
-
-    // Tertiary ramification twigs
+  // --- Randomized Tender First-Year Lateral Shoots (2–4 varied shoots + paired apical shoots) ---
+  const lateralCount = 2 + Math.floor(rand() * 3); // 2..4 shoots
+  const trunkHosts = [t2, t3, t3, t4];
+  let sideToggle = leanSign;
+  for (let li = 0; li < lateralCount; li++) {
+    const host = trunkHosts[Math.min(trunkHosts.length - 1, li)];
+    sideToggle *= -1;
+    const isRear = li === 2;
     addNode({
-      parentId: s1,
-      attachT: 0.72,
-      euler: [0.26, 0.52, -0.18],
-      length: 0.034 * spreadScale,
-      radius: baseRad * 0.44,
-      order: 3,
-    });
-    addNode({
-      parentId: s1,
-      attachT: 1.0,
-      euler: [0.18, -0.44, 0.16],
-      length: 0.036 * spreadScale,
-      radius: baseRad * 0.42,
-      order: 3,
-    });
-    addNode({
-      parentId: s2,
-      attachT: 0.68,
-      euler: [0.24, 0.48, -0.20],
-      length: 0.035 * spreadScale,
-      radius: baseRad * 0.44,
-      order: 3,
-    });
-    addNode({
-      parentId: s2,
-      attachT: 1.0,
-      euler: [0.14, -0.38, 0.14],
-      length: 0.034 * spreadScale,
-      radius: baseRad * 0.40,
-      order: 3,
+      parentId: host,
+      attachT: 0.42 + rand() * 0.52,
+      euler: [
+        isRear ? -(0.35 + rand() * 0.35) : 0.12 + jitter(0.28),
+        sideToggle * (0.25 + rand() * 0.65),
+        sideToggle * (0.58 + rand() * 0.38),
+      ],
+      length: (0.025 + rand() * 0.014) * baseScale,
+      radius: 0.0015 + rand() * 0.0005,
+      order: 1,
+      ageDays: 65 + Math.floor(rand() * 60),
     });
   }
 
-  // --- Primary Branch 1 (Ichi-no-eda: low dramatic sweeping right limb — PRE-WIRED with gleaming annealed copper!) ---
-  const b1a = addNode({
-    parentId: t2,
-    attachT: 0.55,
-    euler: [0.28, -0.28, -1.06],
-    bendEuler: [0.06, 0.08, -0.16],
-    length: 0.066,
-    radius: 0.0066,
+  // Opposite paired young crown shoots at sapling tip
+  const apexYaw = rand() * Math.PI;
+  addNode({
+    parentId: t4,
+    attachT: 0.84 + rand() * 0.12,
+    euler: [0.18 + jitter(0.14), apexYaw + 0.45, -0.38 - rand() * 0.18],
+    length: (0.022 + rand() * 0.009) * baseScale,
+    radius: 0.0014 + rand() * 0.0003,
     order: 1,
-    wired: true,
-    woodSet: 0.34,
-  });
-  const b1b = addNode({
-    parentId: b1a,
-    attachT: 1.0,
-    euler: [-0.14, 0.22, 0.22],
-    bendEuler: [0.04, 0.06, -0.12],
-    length: 0.054,
-    radius: 0.0046,
-    order: 1,
-    wired: true,
-    woodSet: 0.34,
-  });
-  buildFoliagePad(b1b, 0.0042, 0.1, 1.08);
-  // Subtle inner back-branch on limb 1
-  const b1Side = addNode({
-    parentId: b1a,
-    attachT: 0.58,
-    euler: [-0.46, -0.78, 0.35],
-    length: 0.046,
-    radius: 0.0038,
-    order: 2,
+    ageDays: 55,
   });
   addNode({
-    parentId: b1Side,
-    attachT: 1.0,
-    euler: [0.15, 0.42, -0.16],
-    length: 0.032,
-    radius: 0.0024,
-    order: 3,
-  });
-
-  // --- Primary Branch 2 (Ni-no-eda: graceful sweeping left limb) ---
-  const b2a = addNode({
-    parentId: t3,
-    attachT: 0.45,
-    euler: [0.24, 0.24, 1.12],
-    length: 0.062,
-    radius: 0.0060,
-    order: 1,
-  });
-  const b2b = addNode({
-    parentId: b2a,
-    attachT: 1.0,
-    euler: [-0.12, -0.25, -0.24],
-    length: 0.048,
-    radius: 0.0041,
-    order: 1,
-  });
-  buildFoliagePad(b2b, 0.0038, -0.15, 1.02);
-
-  // --- Primary Branch 3 (Ushiro-eda: depth-giving rear-right limb) ---
-  const b3a = addNode({
-    parentId: t3,
-    attachT: 0.88,
-    euler: [-0.88, -0.35, -0.58],
-    length: 0.056,
-    radius: 0.0052,
-    order: 1,
-  });
-  const b3b = addNode({
-    parentId: b3a,
-    attachT: 1.0,
-    euler: [0.25, 0.28, 0.18],
-    length: 0.042,
-    radius: 0.0035,
-    order: 1,
-  });
-  buildFoliagePad(b3b, 0.0034, 0.0, 0.92);
-
-  // --- Primary Branch 4 (Upper-right counter-balance limb) ---
-  const b4a = addNode({
     parentId: t4,
-    attachT: 0.56,
-    euler: [0.35, 0.30, -0.96],
-    length: 0.050,
-    radius: 0.0044,
+    attachT: 0.94,
+    euler: [-0.16 + jitter(0.14), apexYaw - 0.45, 0.35 + rand() * 0.18],
+    length: (0.020 + rand() * 0.009) * baseScale,
+    radius: 0.0013 + rand() * 0.0003,
     order: 1,
+    ageDays: 45,
   });
-  buildFoliagePad(b4a, 0.0036, 0.12, 0.86);
-
-  // --- Primary Branch 5 (Upper-left crown shoulder) ---
-  const b5a = addNode({
-    parentId: t4,
-    attachT: 0.92,
-    euler: [-0.26, -0.28, 0.84],
-    length: 0.044,
-    radius: 0.0038,
-    order: 1,
-  });
-  buildFoliagePad(b5a, 0.0031, -0.12, 0.80);
-
-  // --- Apex Crown Pad (T5) ---
-  const ap1 = addNode({
-    parentId: t5,
-    attachT: 0.65,
-    euler: [0.42, 0.55, -0.52],
-    length: 0.036,
-    radius: 0.0029,
-    order: 2,
-  });
-  const ap2 = addNode({
-    parentId: t5,
-    attachT: 0.82,
-    euler: [-0.36, -0.42, 0.48],
-    length: 0.034,
-    radius: 0.0028,
-    order: 2,
-  });
-  const ap3 = addNode({
-    parentId: t5,
-    attachT: 1.0,
-    euler: [0.16, 0.12, -0.12],
-    length: 0.032,
-    radius: 0.0025,
-    order: 2,
-  });
-  addNode({ parentId: ap1, attachT: 1.0, euler: [0.22, -0.4, 0.2], length: 0.026, radius: 0.0019, order: 3 });
-  addNode({ parentId: ap2, attachT: 1.0, euler: [0.22, 0.4, -0.2], length: 0.025, radius: 0.0019, order: 3 });
-  addNode({ parentId: ap3, attachT: 1.0, euler: [0.20, 0.65, -0.25], length: 0.024, radius: 0.0018, order: 3 });
-  addNode({ parentId: ap3, attachT: 0.72, euler: [-0.22, -0.65, 0.25], length: 0.024, radius: 0.0018, order: 3 });
 
   return {
-    version: 1,
+    version: 2,
     seed,
-    totalSimDays: 1460, // Year 5 starting age!
-    dayOfYear: 118, // Lush Late Spring / Early Summer morning on first visit!
+    totalSimDays: 250,
+    dayOfYear: 46, // Fresh Portland Spring (May) — peak supple wiring & growth season!
     hourOfDay: 10.2,
     lastRealTimestamp: Date.now(),
-    timeSpeed: 1, // Starts at 1x Realtime!
-    soilMoisture: 0.72,
+    timeSpeed: 1, // Minimum speed is always 1x real time
+    soilMoisture: 0.78,
     pruneCount: 0,
     nextNodeId: nextId,
     nodes,
@@ -1028,7 +921,10 @@ export function createBonsaiTreeSystem(
     let accumDist = 0;
     const seed = chain[0].seed;
     const baseOrder = chain[0].order;
-    const maturityBase = isMainTrunk || isRoot ? 1.0 : Math.max(0.0, 1.0 - (baseOrder - 0.35) * 0.32);
+    // Age-driven bark maturation: young saplings start smooth olive-russet/taupe and develop mature gnarled silvery bark over years!
+    const ageMaturity = Math.min(1.0, Math.max(0.18, (chain[0].ageDays - 60) / 850));
+    const maturityBase =
+      (isMainTrunk || isRoot ? 1.0 : Math.max(0.0, 1.0 - (baseOrder - 0.35) * 0.32)) * ageMaturity;
 
     for (let i = 0; i <= totalSteps; i++) {
       const u = i / totalSteps;
@@ -1271,11 +1167,11 @@ export function createBonsaiTreeSystem(
       const tf = transforms.get(node.id);
       if (!tf) continue;
 
-      // Raycast hit cylinder (slightly thicker on fine twigs so clicking shears/wire feels effortless!)
+      // Raycast hit cylinder (generous radius on slender sapling segments so grabbing & bending feels effortless!)
       if (!node.isRoot) {
         const hitR = node.parentId === null
-          ? Math.max(0.024, tf.baseRadius * 1.9)
-          : Math.max(0.0075, tf.baseRadius * 1.65);
+          ? Math.max(0.018, tf.baseRadius * 1.85)
+          : Math.max(0.0085, tf.baseRadius * 1.9);
         const segVec = tf.endPos.clone().sub(tf.startPos);
         const segLen = Math.max(0.008, segVec.length());
         const hGeo = new THREE.CylinderGeometry(hitR * 0.85, hitR * (node.parentId === null ? 1.35 : 1.0), segLen, 7, 1);
@@ -1321,6 +1217,9 @@ export function createBonsaiTreeSystem(
       }
     }
 
+    // Ensure raycast hit cylinders have immediate up-to-date world matrices even before the next render frame!
+    hitGroup.updateMatrixWorld(true);
+
     const mergedGeo = new THREE.BufferGeometry();
     mergedGeo.setAttribute('position', new THREE.Float32BufferAttribute(allPos, 3));
     mergedGeo.setAttribute('normal', new THREE.Float32BufferAttribute(allNorm, 3));
@@ -1341,7 +1240,7 @@ export function createBonsaiTreeSystem(
     }
 
     for (const node of state.nodes) {
-      if (node.isRoot || node.order < 2) continue;
+      if (node.isRoot) continue;
       const tf = transforms.get(node.id);
       if (!tf) continue;
 
@@ -1349,14 +1248,23 @@ export function createBonsaiTreeSystem(
       const kids = (childrenMap.get(node.id) ?? []).filter((k) => !k.isRoot);
       const isTerminal = kids.length === 0;
 
-      // Dense, layered horizontal Japanese Maple foliage pads on twigs!
-      const clusterCount = isTerminal
-        ? node.order >= 3
-          ? 7
-          : 5
-        : node.order === 2
-          ? 3
-          : 4;
+      // Bear leaves on order >= 2 twigs AND on young terminal order-1 shoots / sapling apex!
+      if (node.order === 0 && !isTerminal) continue;
+      if (node.order === 1 && !isTerminal && node.radius > 0.0042) continue;
+
+      // Dense, layered horizontal Japanese Maple foliage pads on twigs; delicate crisp pairs on young sapling shoots!
+      const clusterCount =
+        node.order <= 1
+          ? isTerminal
+            ? 4
+            : 2
+          : isTerminal
+            ? node.order >= 3
+              ? 7
+              : 5
+            : node.order === 2
+              ? 3
+              : 4;
 
       for (let i = 0; i < clusterCount; i++) {
         if (leafSlots.length >= maxLeafInstances) break;
@@ -1598,6 +1506,82 @@ export function createBonsaiTreeSystem(
 
     const newNodes: TreeNodeData[] = [];
 
+    // Ensure world transforms are fresh for exact 3D segment-to-segment collision checks!
+    if (transforms.size !== state.nodes.length) {
+      computeTransforms(state);
+    }
+
+    // Spatial registry of live 3D branch capsules [start, end, radius, id, parentId] for collision avoidance
+    interface SegCapsule {
+      id: number;
+      parentId: number | null;
+      start: THREE.Vector3;
+      end: THREE.Vector3;
+      radius: number;
+    }
+    const capsules: SegCapsule[] = [];
+    for (const n of state.nodes) {
+      if (n.isRoot) continue;
+      const tf = transforms.get(n.id);
+      if (!tf) continue;
+      capsules.push({
+        id: n.id,
+        parentId: n.parentId,
+        start: tf.startPos.clone(),
+        end: tf.endPos.clone(),
+        radius: n.radius,
+      });
+    }
+
+    const upVec = new THREE.Vector3(0, 1, 0);
+
+    /** Returns minimum clearance margin (negative = collision!) against all non-adjacent segments & soil */
+    function checkSegmentClearance(
+      segStart: THREE.Vector3,
+      segEnd: THREE.Vector3,
+      segRadius: number,
+      selfId: number,
+      parentId: number | null,
+      grandParentId: number | null,
+      minGap: number,
+    ): { clear: boolean; minMargin: number; blockerCenter: THREE.Vector3 | null } {
+      // Never grow downward into the pot/soil or below table
+      if (segEnd.y < soilCenterY + 0.022) {
+        return {
+          clear: false,
+          minMargin: segEnd.y - (soilCenterY + 0.022),
+          blockerCenter: new THREE.Vector3(segEnd.x, soilCenterY, segEnd.z),
+        };
+      }
+
+      // Skip base 15% of candidate segment so it doesn't collide with sibling forks right at the same node collar
+      const checkStart = segStart.clone().lerp(segEnd, 0.22);
+      let minMargin = 999;
+      let blockerCenter: THREE.Vector3 | null = null;
+
+      for (const cap of capsules) {
+        if (
+          cap.id === selfId ||
+          cap.id === parentId ||
+          cap.id === grandParentId ||
+          cap.parentId === selfId ||
+          (parentId !== null && cap.parentId === parentId && cap.start.distanceToSquared(segStart) < 0.00025)
+        ) {
+          continue;
+        }
+        const dist = segmentToSegmentDist(checkStart, segEnd, cap.start, cap.end);
+        const required = segRadius + cap.radius + minGap;
+        const margin = dist - required;
+        if (margin < minMargin) {
+          minMargin = margin;
+          if (margin < 0) {
+            blockerCenter = cap.start.clone().lerp(cap.end, 0.5);
+          }
+        }
+      }
+      return { clear: minMargin >= 0, minMargin, blockerCenter };
+    }
+
     for (const node of state.nodes) {
       node.ageDays += deltaDays;
       if (node.pruned) {
@@ -1636,66 +1620,159 @@ export function createBonsaiTreeSystem(
         }
       }
 
-      // 2. Shoot elongation (young shoots extend toward targetLength during spring/summer)
+      // 2. Collision-Aware Shoot Elongation (halts or gently deflects if approaching another branch/trunk!)
       if (isGrowingSeason && !node.pruned && node.length < node.targetLength) {
         const prevLen = node.length;
-        node.length = Math.min(node.targetLength, node.length + effectiveGrowthDays * 0.00055);
-        if (Math.abs(node.length - prevLen) > 0.0004) {
-          geometryDirty = true;
+        const proposedLen = Math.min(node.targetLength, node.length + effectiveGrowthDays * 0.00055);
+        const tf = transforms.get(node.id);
+        let allowGrow = true;
+
+        if (tf && node.order >= 1) {
+          const dir = upVec.clone().applyQuaternion(tf.worldQuat).normalize();
+          const proposedEnd = tf.startPos.clone().addScaledVector(dir, proposedLen);
+          const parentNode = node.parentId !== null ? nodeMap.get(node.parentId) : undefined;
+          const res = checkSegmentClearance(
+            tf.startPos,
+            proposedEnd,
+            node.radius,
+            node.id,
+            node.parentId,
+            parentNode?.parentId ?? null,
+            0.011,
+          );
+          if (!res.clear) {
+            // Stop extending into another branch (authentic botanical crown shyness!)
+            allowGrow = false;
+            node.targetLength = node.length;
+          }
+        }
+
+        if (allowGrow) {
+          node.length = proposedLen;
+          if (Math.abs(node.length - prevLen) > 0.0004) {
+            geometryDirty = true;
+            // Update capsule tip for subsequent collision checks this frame
+            const cap = capsules.find((c) => c.id === node.id);
+            if (cap && tf) {
+              const dir = upVec.clone().applyQuaternion(tf.worldQuat).normalize();
+              cap.end.copy(tf.startPos).addScaledVector(dir, node.length);
+            }
+          }
         }
       }
 
-      // 3. New bud break & organic ramification (spring flush + back-budding after pruning!)
+      // 3. Collision-Aware New Bud Break & Ramification (tests multiple 3D directions, picks open sunlit space!)
       if (
         isGrowingSeason &&
         state.nodes.length + newNodes.length < maxNodes &&
-        node.order >= 1 &&
         node.order <= 4
       ) {
         const kids = childCounts.get(node.id) ?? 0;
+        const isUpperTrunk = node.order === 0 && node.parentId !== null;
         const canSprout =
-          (!node.pruned && kids === 0 && node.length >= node.targetLength * 0.92 && node.ageDays > 45) ||
-          (node.budPotential > 0.72 && kids < 3);
+          (isUpperTrunk && kids < 2 && node.ageDays > 160) ||
+          (node.order >= 1 && !node.pruned && kids === 0 && node.length >= node.targetLength * 0.9 && node.ageDays > 40) ||
+          (node.order >= 1 && node.budPotential > 0.72 && kids < 3);
 
         if (canSprout) {
           const sproutChance =
-            (node.budPotential > 0.72 ? 0.045 : 0.012) * effectiveGrowthDays;
+            (isUpperTrunk ? 0.0085 : node.budPotential > 0.72 ? 0.048 : 0.015) * effectiveGrowthDays;
           const rand = seededRandom(Math.floor(state.totalSimDays * 13) + node.seed);
-          if (rand() < sproutChance) {
-            // Spawn 1 or 2 paired opposite maple shoots (authentic Acer palmatum opposite branching!)
-            const pairCount = kids === 0 && state.nodes.length + newNodes.length + 2 <= maxNodes ? 2 : 1;
+          const hostTf = transforms.get(node.id);
+          if (hostTf && rand() < sproutChance) {
+            const pairCount =
+              !isUpperTrunk && kids === 0 && state.nodes.length + newNodes.length + 2 <= maxNodes ? 2 : 1;
+            let spawnedHere = 0;
+
             for (let p = 0; p < pairCount; p++) {
-              const id = state.nextNodeId++;
-              const side = p === 0 ? 1 : -1;
-              const yaw = side * (0.45 + rand() * 0.35);
-              const pitch = 0.18 + rand() * 0.24;
-              const roll = side * (0.14 + rand() * 0.22);
-              const newLen = Math.max(0.018, node.length * (0.72 + rand() * 0.16));
-              const newRad = Math.max(0.0012, node.radius * 0.64);
-              newNodes.push({
-                id,
-                parentId: node.id,
-                attachT: node.pruned ? 0.72 + rand() * 0.18 : 0.96,
-                baseQuat: eulerToQuatTuple(pitch, yaw, roll),
-                wireBendQuat: { ...IDENTITY_QUAT },
-                woodSet: 1,
-                length: newLen * 0.32, // Starts as small extending spring shoot!
-                targetLength: newLen,
-                radius: newRad,
-                order: node.order + 1,
-                ageDays: 0,
-                vigor: 0.85,
-                pruned: false,
-                cutAgeDays: 999,
-                budPotential: 0.35,
-                wire: null,
-                wireBite: 0,
-                seed: state.seed + id * 173,
-              });
+              const attachT = isUpperTrunk ? 0.45 + rand() * 0.45 : node.pruned ? 0.72 + rand() * 0.18 : 0.96;
+              const candStart = hostTf.startPos.clone().lerp(hostTf.endPos, attachT);
+              const newLen = isUpperTrunk
+                ? 0.044 + rand() * 0.018
+                : Math.max(0.020, node.length * (0.76 + rand() * 0.18));
+              const newRad = Math.max(0.0012, node.radius * (isUpperTrunk ? 0.52 : 0.64));
+
+              // Try up to 6 candidate growth directions, choosing the highest collision-free clearance!
+              let bestQuat: QuatTuple | null = null;
+              let bestMargin = -999;
+              let bestEnd: THREE.Vector3 | null = null;
+
+              for (let attempt = 0; attempt < 6; attempt++) {
+                const side = isUpperTrunk
+                  ? ((state.nextNodeId + attempt) % 2 === 0 ? 1 : -1)
+                  : p === 0
+                    ? 1
+                    : -1;
+                const yawSpread = attempt * 0.52 * (attempt % 2 === 0 ? 1 : -1);
+                const yaw =
+                  (isUpperTrunk ? side * (0.4 + rand() * 0.9) : side * (0.45 + rand() * 0.35)) + yawSpread;
+                const pitch = (isUpperTrunk ? 0.16 + rand() * 0.25 : 0.18 + rand() * 0.24) + (attempt >= 3 ? -0.18 : 0);
+                const roll = isUpperTrunk
+                  ? side * (0.72 + rand() * 0.34)
+                  : side * (0.14 + rand() * 0.22);
+
+                const qTuple = eulerToQuatTuple(pitch, yaw, roll);
+                const candWorldQ = hostTf.worldQuat.clone().multiply(toQuat(qTuple)).normalize();
+                const candDir = upVec.clone().applyQuaternion(candWorldQ).normalize();
+                const candEnd = candStart.clone().addScaledVector(candDir, newLen);
+
+                // Prefer outward phototropic growth away from trunk center (0, y, 0)
+                const radialBonus = Math.hypot(candEnd.x, candEnd.z) * 0.08 + Math.max(0, candDir.y) * 0.015;
+                const check = checkSegmentClearance(
+                  candStart,
+                  candEnd,
+                  newRad,
+                  -1,
+                  node.id,
+                  node.parentId,
+                  0.016,
+                );
+                if (check.clear && check.minMargin + radialBonus > bestMargin) {
+                  bestMargin = check.minMargin + radialBonus;
+                  bestQuat = qTuple;
+                  bestEnd = candEnd;
+                }
+              }
+
+              if (bestQuat && bestEnd) {
+                const id = state.nextNodeId++;
+                newNodes.push({
+                  id,
+                  parentId: node.id,
+                  attachT,
+                  baseQuat: bestQuat,
+                  wireBendQuat: { ...IDENTITY_QUAT },
+                  woodSet: 1,
+                  length: newLen * 0.30, // Starts as small extending spring shoot!
+                  targetLength: newLen,
+                  radius: newRad,
+                  order: node.order + 1,
+                  ageDays: 0,
+                  vigor: 0.9,
+                  pruned: false,
+                  cutAgeDays: 999,
+                  budPotential: 0.42,
+                  wire: null,
+                  wireBite: 0,
+                  seed: state.seed + id * 173,
+                });
+                // Reserve full target-length capsule immediately so sibling shoots don't collide!
+                capsules.push({
+                  id,
+                  parentId: node.id,
+                  start: candStart,
+                  end: bestEnd,
+                  radius: newRad,
+                });
+                spawnedHere++;
+              }
             }
-            node.budPotential = Math.max(0.2, node.budPotential - 0.55);
-            childCounts.set(node.id, kids + pairCount);
-            geometryDirty = true;
+
+            if (spawnedHere > 0) {
+              node.budPotential = Math.max(0.2, node.budPotential - 0.55);
+              childCounts.set(node.id, kids + spawnedHere);
+              geometryDirty = true;
+            }
           }
         }
       }
@@ -1706,9 +1783,9 @@ export function createBonsaiTreeSystem(
       geometryDirty = true;
     }
 
-    // 4. Leonardo da Vinci pipe-model radial thickening (bottom-up thickening over months/years!)
+    // 4. Leonardo da Vinci pipe-model radial thickening (vigorous sapling -> stately mature trunk over years!)
     if (effectiveGrowthDays > 0.02) {
-      const cambiumGain = effectiveGrowthDays * 0.0000058;
+      const cambiumGain = effectiveGrowthDays * 0.0000095;
       // Sort deepest-first (descending order)
       const byOrder = [...state.nodes].filter((n) => !n.isRoot).sort((a, b) => b.order - a.order);
       const localKids = new Map<number, TreeNodeData[]>();

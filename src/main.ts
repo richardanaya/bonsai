@@ -58,6 +58,7 @@ controls.update();
 const loaded = loadBonsaiState();
 let state: BonsaiSaveState = loaded.state;
 state.soilMoisture = 0.78;
+state.timeSpeed = Math.max(1, state.timeSpeed || 1);
 const undoStack: BonsaiSaveState[] = [];
 
 function pushUndo() {
@@ -124,8 +125,8 @@ function openRestartModal() {
 function replantFreshBonsai() {
   undoStack.length = 0;
   clearBonsaiState();
-  const prevSpeed = state.timeSpeed;
-  state = createInitialBonsaiState(Math.floor(Math.random() * 100000));
+  const prevSpeed = Math.max(1, state.timeSpeed);
+  state = createInitialBonsaiState();
   state.timeSpeed = prevSpeed;
   state.soilMoisture = 0.78;
   seasonInfo = getSeasonInfo(state.totalSimDays, state.dayOfYear);
@@ -149,26 +150,23 @@ elRestartModal.addEventListener('click', (e) => {
   if (e.target === elRestartModal) closeRestartModal();
 });
 
-/** Maps slider [0..100] smoothly: 0 = Pause, 1..14 = 1x Real, 15..100 = log scale 1m/s -> 2mo/s */
+/** Maps slider [0..100] smoothly: 0 = 1x Realtime (lowest speed, never paused!) -> 100 = ~2mo/s */
 function sliderToSpeed(val: number): number {
-  if (val <= 0) return 0;
-  if (val <= 14) return 1;
-  // Exponential curve from 60 (1 min/s) at 15 up to ~5,184,000 (60 days/s) at 100
-  const t = (val - 15) / 85;
-  return Math.round(60 * Math.pow(86400, t));
+  if (val <= 0) return 1;
+  // Smooth exponential curve from 1x at 0 up to ~5,184,000 (2 months/sec) at 100
+  const t = Math.max(0, Math.min(1, val / 100));
+  return Math.max(1, Math.round(Math.pow(5184000, t)));
 }
 
 function speedToSlider(speed: number): number {
-  if (speed <= 0) return 0;
-  if (speed <= 2) return 12;
-  const ratio = Math.max(1, speed / 60);
-  const t = Math.min(1, Math.log(ratio) / Math.log(86400));
-  return Math.round(15 + t * 85);
+  if (speed <= 1) return 0;
+  const t = Math.min(1, Math.log(speed) / Math.log(5184000));
+  return Math.round(t * 100);
 }
 
 function formatSpeed(speed: number): string {
-  if (speed <= 0) return 'Pause';
   if (speed <= 1) return '1×';
+  if (speed < 60) return `${Math.round(speed)}×`;
   if (speed < 3600) return `${Math.max(1, Math.round(speed / 60))}m/s`;
   if (speed < 86400) return `${Math.max(1, Math.round(speed / 3600))}h/s`;
   if (speed < 604800) return `${Math.max(1, Math.round(speed / 86400))}d/s`;
@@ -206,13 +204,26 @@ let hoverCutT = 0.25;
 
 // Direct 3D branch bending drag state (works seamlessly on any wired branch!)
 let draggingBendNodeId: number | null = null;
+let pendingUnwireNodeId: number | null = null;
 let lastPointerX = 0;
 let lastPointerY = 0;
+let dragTotalPx = 0;
 let dragMoved = false;
+
+function findBendableWiredNode(nodeId: number): number | null {
+  let cur = tree.getNodeById(nodeId);
+  for (let hops = 0; hops < 3 && cur; hops++) {
+    if (cur.wire && !cur.isRoot) return cur.id;
+    if (cur.parentId === null) break;
+    cur = tree.getNodeById(cur.parentId);
+  }
+  return null;
+}
 
 function setTool(tool: ToolMode) {
   activeTool = tool;
   draggingBendNodeId = null;
+  pendingUnwireNodeId = null;
   controls.enabled = true;
   document.body.classList.remove('mode-inspect', 'mode-wire', 'mode-trim', 'mode-bend', 'mode-unwire');
   document.body.classList.add(`mode-${tool}`);
@@ -265,19 +276,42 @@ function raycastBranches(): { nodeId: number; point: THREE.Vector3; cutT: number
   raycaster.setFromCamera(pointerNDC, camera);
   const hits = raycaster.intersectObjects(tree.hitGroup.children, false);
   if (hits.length === 0) return null;
-  const hit = hits[0];
-  const nodeId = hit.object.userData?.nodeId as number | undefined;
-  if (nodeId === undefined) return null;
-  const tf = tree.transforms.get(nodeId);
+
+  // Prefer the branch whose true 3D centerline is closest to the cursor ray (so inflated grab cylinders
+  // on nearby twigs never steal clicks aimed right at a trunk or sibling branch!).
+  let bestHit = hits[0];
+  let bestNodeId = bestHit.object.userData?.nodeId as number | undefined;
+  let bestScore = Infinity;
+
+  const minDepth = hits[0].distance;
+  for (const h of hits) {
+    const nid = h.object.userData?.nodeId as number | undefined;
+    if (nid === undefined) continue;
+    const tf = tree.transforms.get(nid);
+    if (!tf) continue;
+    const perpDist = Math.sqrt(raycaster.ray.distanceSqToSegment(tf.startPos, tf.endPos));
+    // Subtract half the visual radius so clicking right inside a thick trunk scores ~0, plus gentle depth preference
+    const visualExcess = Math.max(0, perpDist - tf.baseRadius * 1.15);
+    const depthPenalty = (h.distance - minDepth) * 0.08;
+    const score = visualExcess + depthPenalty;
+    if (score < bestScore) {
+      bestScore = score;
+      bestHit = h;
+      bestNodeId = nid;
+    }
+  }
+
+  if (bestNodeId === undefined) return null;
+  const tf = tree.transforms.get(bestNodeId);
   let cutT = 0.25;
   if (tf) {
     const segVec = tf.endPos.clone().sub(tf.startPos);
     const lenSq = segVec.lengthSq();
     if (lenSq > 1e-6) {
-      cutT = Math.max(0.05, Math.min(0.95, hit.point.clone().sub(tf.startPos).dot(segVec) / lenSq));
+      cutT = Math.max(0.05, Math.min(0.95, bestHit.point.clone().sub(tf.startPos).dot(segVec) / lenSq));
     }
   }
-  return { nodeId, point: hit.point.clone(), cutT };
+  return { nodeId: bestNodeId, point: bestHit.point.clone(), cutT };
 }
 
 function pickGaugeForBranch(radiusM: number): WireGauge {
@@ -295,19 +329,33 @@ renderer.domElement.addEventListener('pointermove', (e) => {
     const dy = e.clientY - lastPointerY;
     lastPointerX = e.clientX;
     lastPointerY = e.clientY;
-    if (Math.abs(dx) + Math.abs(dy) > 0.5) {
+    const stepPx = Math.hypot(dx, dy);
+    dragTotalPx += stepPx;
+    if (dragTotalPx > 4 && stepPx > 0.25) {
       dragMoved = true;
-      const camRight = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion).normalize();
-      const camUp = new THREE.Vector3(0, 1, 0).applyQuaternion(camera.quaternion).normalize();
-      const camForward = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion).normalize();
-      const dragDir = camRight.clone().multiplyScalar(dx).addScaledVector(camUp, -dy);
-      const mag = dragDir.length();
-      if (mag > 0.001) {
-        const axis = new THREE.Vector3().crossVectors(camForward, dragDir.normalize()).normalize();
-        const angleRad = Math.min(0.14, mag * 0.0085);
-        if (wiring.bendNode(state, draggingBendNodeId, axis, angleRad, tree)) {
-          tree.rebuildGeometry(state, seasonInfo);
-          wiring.rebuildWires(state, tree);
+      const tf = tree.transforms.get(draggingBendNodeId);
+      if (tf) {
+        const branchDir = tf.endPos.clone().sub(tf.startPos);
+        if (branchDir.lengthSq() > 1e-8) {
+          branchDir.normalize();
+          const camRight = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion).normalize();
+          const camUp = new THREE.Vector3(0, 1, 0).applyQuaternion(camera.quaternion).normalize();
+          const worldDrag = camRight.clone().multiplyScalar(dx).addScaledVector(camUp, -dy);
+          const mag = worldDrag.length();
+          if (mag > 0.001) {
+            const dragUnit = worldDrag.clone().divideScalar(mag);
+            // Exact physical bending axis: branchDir × worldDrag bends the segment directly toward the cursor!
+            const axis = new THREE.Vector3().crossVectors(branchDir, dragUnit);
+            const sinProj = axis.length();
+            if (sinProj > 0.08) {
+              axis.divideScalar(sinProj);
+              const angleRad = Math.min(0.16, mag * 0.0115 * Math.min(1, sinProj * 1.15));
+              if (wiring.bendNode(state, draggingBendNodeId, axis, angleRad, tree)) {
+                tree.rebuildGeometry(state, seasonInfo);
+                wiring.rebuildWires(state, tree);
+              }
+            }
+          }
         }
       }
     }
@@ -335,14 +383,18 @@ renderer.domElement.addEventListener('pointermove', (e) => {
     hoverCutT = hit.cutT;
     const node = tree.getNodeById(hit.nodeId);
     const isWired = Boolean(node?.wire);
-    document.body.classList.toggle('hover-wired', activeTool === 'inspect' && isWired);
+    const bendTargetId = findBendableWiredNode(hit.nodeId);
+    document.body.classList.toggle(
+      'hover-wired',
+      (activeTool === 'inspect' && bendTargetId !== null) || (activeTool === 'wire' && isWired),
+    );
 
     if (activeTool === 'trim') {
       tree.setHighlight(hit.nodeId, 'trim');
     } else if (activeTool === 'wire') {
       tree.setHighlight(hit.nodeId, isWired ? 'unwire' : 'wire');
-    } else if (isWired) {
-      tree.setHighlight(hit.nodeId, 'bend');
+    } else if (bendTargetId !== null) {
+      tree.setHighlight(bendTargetId, 'bend');
     } else {
       tree.setHighlight(null, null);
     }
@@ -376,14 +428,16 @@ renderer.domElement.addEventListener('pointerdown', (e) => {
   const hit = raycastBranches();
   if (!hit) return;
 
-  // 2. Hands-free mode: dragging any copper-wired branch directly sculpts/bends it in 3D!
+  // 2. Hands-free mode: dragging any copper-wired branch (or its distal twig) directly sculpts/bends it in 3D!
   if (activeTool === 'inspect') {
-    const node = tree.getNodeById(hit.nodeId);
-    if (node && node.wire) {
+    const bendTargetId = findBendableWiredNode(hit.nodeId);
+    if (bendTargetId !== null) {
       pushUndo();
-      draggingBendNodeId = hit.nodeId;
+      draggingBendNodeId = bendTargetId;
+      pendingUnwireNodeId = null;
       lastPointerX = e.clientX;
       lastPointerY = e.clientY;
+      dragTotalPx = 0;
       dragMoved = false;
       controls.enabled = false;
       document.body.classList.add('dragging');
@@ -391,27 +445,36 @@ renderer.domElement.addEventListener('pointerdown', (e) => {
     return;
   }
 
-  // 3. Copper wire mode: click unwired branch to wrap (auto-gauge), click wired branch to unwire!
+  // 3. Copper wire mode: click unwired branch to wrap (and optionally drag-bend right away);
+  //    drag an already-wired branch to bend it, or quick-click it without dragging to unwire!
   if (activeTool === 'wire') {
     const node = tree.getNodeById(hit.nodeId);
     if (!node) return;
     pushUndo();
     if (node.wire) {
-      const res = wiring.unwireNode(state, hit.nodeId);
-      if (res.removed) {
-        tree.rebuildGeometry(state, seasonInfo);
-        wiring.rebuildWires(state, tree);
-        audio.playWireWrap(true);
-        saveBonsaiState(state);
-      } else {
-        undoStack.pop();
-      }
+      draggingBendNodeId = hit.nodeId;
+      pendingUnwireNodeId = hit.nodeId;
+      lastPointerX = e.clientX;
+      lastPointerY = e.clientY;
+      dragTotalPx = 0;
+      dragMoved = false;
+      controls.enabled = false;
+      document.body.classList.add('dragging');
     } else {
       const gauge = pickGaugeForBranch(node.radius);
       if (wiring.wrapNode(state, hit.nodeId, gauge)) {
         wiring.rebuildWires(state, tree);
         audio.playWireWrap(false);
         saveBonsaiState(state);
+        // Allow immediately dragging to sculpt the freshly wrapped branch!
+        draggingBendNodeId = hit.nodeId;
+        pendingUnwireNodeId = null;
+        lastPointerX = e.clientX;
+        lastPointerY = e.clientY;
+        dragTotalPx = 0;
+        dragMoved = false;
+        controls.enabled = false;
+        document.body.classList.add('dragging');
       } else {
         undoStack.pop();
       }
@@ -441,12 +504,24 @@ renderer.domElement.addEventListener('pointerdown', (e) => {
 
 window.addEventListener('pointerup', () => {
   if (draggingBendNodeId !== null) {
+    const unwireCandidate = pendingUnwireNodeId;
     draggingBendNodeId = null;
+    pendingUnwireNodeId = null;
     controls.enabled = true;
     document.body.classList.remove('dragging');
     if (dragMoved) {
       saveBonsaiState(state);
-    } else {
+    } else if (unwireCandidate !== null) {
+      const res = wiring.unwireNode(state, unwireCandidate);
+      if (res.removed) {
+        tree.rebuildGeometry(state, seasonInfo);
+        wiring.rebuildWires(state, tree);
+        audio.playWireWrap(true);
+        saveBonsaiState(state);
+      } else {
+        undoStack.pop();
+      }
+    } else if (activeTool === 'inspect') {
       undoStack.pop();
     }
   }
@@ -485,6 +560,50 @@ updateClockUI();
     updateClockUI();
   },
   getState: () => state,
+  getNodeScreenPoint: (nodeId: number) => {
+    const tf = tree.transforms.get(nodeId);
+    if (!tf) return null;
+    const p = tf.midPos.clone().project(camera);
+    return {
+      x: ((p.x + 1) * 0.5) * window.innerWidth,
+      y: ((-p.y + 1) * 0.5) * window.innerHeight,
+      startPos: tf.startPos.toArray(),
+      endPos: tf.endPos.toArray(),
+    };
+  },
+  getTransforms: () => {
+    const out: Record<number, { start: number[]; end: number[]; r: number; parentId: number | null; isRoot: boolean; order: number }> = {};
+    for (const n of state.nodes) {
+      const tf = tree.transforms.get(n.id);
+      if (tf) {
+        out[n.id] = {
+          start: tf.startPos.toArray(),
+          end: tf.endPos.toArray(),
+          r: n.radius,
+          parentId: n.parentId,
+          isRoot: Boolean(n.isRoot),
+          order: n.order,
+        };
+      }
+    }
+    return out;
+  },
+  setTool,
+  fastForwardDays: (days: number) => {
+    const stepDays = 2.0;
+    let rem = days;
+    while (rem > 0) {
+      const d = Math.min(stepDays, rem);
+      rem -= d;
+      state.totalSimDays += d;
+      state.dayOfYear = (state.dayOfYear + d) % 365;
+      seasonInfo = getSeasonInfo(state.totalSimDays, state.dayOfYear);
+      tree.simulateGrowth(state, d, seasonInfo);
+    }
+    tree.rebuildGeometry(state, seasonInfo);
+    wiring.rebuildWires(state, tree);
+    updateClockUI();
+  },
 };
 
 // ---------------------------------------------------------------------------

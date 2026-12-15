@@ -1,7 +1,7 @@
 import { BonsaiSaveState } from './types';
 import { createInitialBonsaiState } from './tree';
 
-const STORAGE_KEY = 'bonsai_sim_state_v1';
+const STORAGE_KEY = 'bonsai_sim_state_v2';
 
 export function cloneState(state: BonsaiSaveState): BonsaiSaveState {
   return JSON.parse(JSON.stringify(state)) as BonsaiSaveState;
@@ -18,7 +18,7 @@ export function loadBonsaiState(): { state: BonsaiSaveState; elapsedRealSeconds:
       };
     }
     const parsed = JSON.parse(raw) as BonsaiSaveState;
-    if (!parsed || parsed.version !== 1 || !Array.isArray(parsed.nodes) || parsed.nodes.length === 0) {
+    if (!parsed || parsed.version !== 2 || !Array.isArray(parsed.nodes) || parsed.nodes.length === 0) {
       return {
         state: createInitialBonsaiState(),
         elapsedRealSeconds: 0,

@@ -244,8 +244,8 @@ export function createCopperWiringSystem(scene: THREE.Scene): CopperWiringSystem
   }
 
   /**
-   * Smoothly bends a wired branch around a world-space rotation axis (derived from 3D cursor drag),
-   * converting cleanly into the node's local `wireBendQuat` with realistic maximum bend clamping!
+   * Smoothly bends a wired branch around a world-space rotation axis (computed as branchDir × worldDrag),
+   * converting cleanly into the node's local `wireBendQuat` with generous supple sapling flex!
    */
   function bendNode(
     state: BonsaiSaveState,
@@ -258,13 +258,16 @@ export function createCopperWiringSystem(scene: THREE.Scene): CopperWiringSystem
     if (!node || !node.wire || node.isRoot) return false;
     const tf = tree.transforms.get(nodeId);
     if (!tf) return false;
+    if (worldAxis.lengthSq() < 1e-8) return false;
 
-    // Heavier wire bends thicker branches with more leverage; fine wire on thick trunk bends slowly
+    // Responsive tactile leverage across all gauges; heavier wire gives slightly more authority on thick limbs
     const requiredGauge = node.radius > 0.009 ? 2.8 : node.radius > 0.0045 ? 1.8 : 1.0;
-    const leverage = Math.min(1.15, node.wire.gaugeMm / requiredGauge);
-    const scaledAngle = angleRad * Math.max(0.35, leverage);
+    const leverage = Math.min(1.2, Math.max(0.78, node.wire.gaugeMm / requiredGauge));
+    const scaledAngle = angleRad * leverage;
 
-    // Transform world rotation axis into node's local frame
+    // Transform world rotation axis into node's current world frame so post-multiplying wireBendQuat
+    // produces an exact world-space rotation around worldAxis:
+    // (parent * base * curBend) * (invWorld * deltaWorld * world) = deltaWorld * world
     const invWorld = tf.worldQuat.clone().invert();
     const localAxis = worldAxis.clone().applyQuaternion(invWorld).normalize();
     const deltaQ = new THREE.Quaternion().setFromAxisAngle(localAxis, scaledAngle);
@@ -277,9 +280,10 @@ export function createCopperWiringSystem(scene: THREE.Scene): CopperWiringSystem
     );
     const nextBend = curBend.multiply(deltaQ).normalize();
 
-    // Clamp max elastic wire bend to ~68 degrees so wood never snaps unnaturally
+    // Supple young sapling trunks bend dramatically (up to ~79° per segment); thick ancient trunks stiffen naturally
     const bendAngle = 2 * Math.acos(Math.min(1, Math.abs(nextBend.w)));
-    const maxBend = node.order === 0 ? 0.65 : 1.18;
+    const youngTrunkFlex = node.radius < 0.0075 ? 1.38 : node.radius < 0.012 ? 1.02 : 0.72;
+    const maxBend = node.order === 0 ? youngTrunkFlex : 1.42;
     if (bendAngle > maxBend) {
       const clamped = new THREE.Quaternion().slerpQuaternions(
         new THREE.Quaternion(),
