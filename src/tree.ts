@@ -45,6 +45,7 @@ export interface BonsaiTreeSystem {
     onLeafFall?: (worldPos: THREE.Vector3, color: THREE.Color) => void,
     sunDir?: THREE.Vector3,
     sunColor?: THREE.Color,
+    wetness?: number,
   ) => void;
   simulateGrowth: (state: BonsaiSaveState, deltaDays: number, seasonInfo: SeasonInfo) => boolean;
   pruneNode: (state: BonsaiSaveState, nodeId: number, cutT?: number) => boolean;
@@ -405,12 +406,14 @@ function createCuppedLeafClusterGeometry(): THREE.BufferGeometry {
   const uvs: number[] = [];
   const indices: number[] = [];
 
+  // Three golden-angle curved botanical maple frond planes for fuller 3D cloud-pad volume from every orbit angle
   const cards = [
-    { rotY: 0.0, tiltX: -0.24, offsetY: 0.0, scale: 1.0 },
-    { rotY: Math.PI * 0.56, tiltX: -0.32, offsetY: 0.005, scale: 0.90 },
+    { rotY: 0.0, tiltX: -0.22, offsetY: 0.0, scale: 1.0 },
+    { rotY: 2.06, tiltX: -0.32, offsetY: 0.0045, scale: 0.90 },
+    { rotY: 4.18, tiltX: -0.28, offsetY: 0.008, scale: 0.84 },
   ];
 
-  const size = 0.044;
+  const size = 0.043;
   let vertOffset = 0;
 
   for (const card of cards) {
@@ -485,16 +488,111 @@ export function createBonsaiTreeSystem(
   const highlightGroup = new THREE.Group();
   group.add(highlightGroup);
 
-  // --- Materials ---
+  // --- AAA Multi-Layered Japanese Maple Bark Material ---
+  // Combines macro+micro bark detail, branch-crotch cavity AO, height-lerp creeping root moss & lichen,
+  // botanical trunk-to-twig maturation (silvery mature trunk -> olive-russet young shoots), and Portland rain wetness!
   const barkTex = createMapleBarkTextures();
+  const barkUniforms = {
+    uWetness: { value: 0.0 },
+    uFrost: { value: 0.0 },
+  };
+
   const barkMat = new THREE.MeshStandardMaterial({
     map: barkTex.map,
     normalMap: barkTex.normalMap,
-    normalScale: new THREE.Vector2(1.25, 1.25),
+    normalScale: new THREE.Vector2(1.45, 1.45),
     roughnessMap: barkTex.roughnessMap,
     roughness: 0.92,
     metalness: 0.02,
   });
+
+  barkMat.onBeforeCompile = (shader) => {
+    shader.uniforms.uWetness = barkUniforms.uWetness;
+    shader.uniforms.uFrost = barkUniforms.uFrost;
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        attribute vec4 aBarkData;
+        varying vec4 vBarkData;
+        varying vec3 vBarkWorldNormal;
+        varying vec3 vBarkWorldPos;`,
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        vBarkData = aBarkData;
+        vBarkWorldNormal = normalize( mat3( modelMatrix ) * objectNormal );
+        vBarkWorldPos = ( modelMatrix * vec4( transformed, 1.0 ) ).xyz;`,
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform float uWetness;
+        uniform float uFrost;
+        varying vec4 vBarkData;
+        varying vec3 vBarkWorldNormal;
+        varying vec3 vBarkWorldPos;`,
+      )
+      .replace(
+        '#include <map_fragment>',
+        `#ifdef USE_MAP
+          vec4 macroBark = texture2D( map, vMapUv );
+          // AAA Macro + Micro multi-frequency bark detail (eliminates close-up blur & tiling!)
+          vec4 microBark = texture2D( map, vMapUv * 2.75 + vec2(0.37, 0.19) );
+          vec3 barkCol = macroBark.rgb * (0.78 + microBark.rgb * 0.44);
+
+          // Bark luminance serves as heightfield for cavity darkening & AAA Height-Lerp moss creeping!
+          float barkHeight = dot(macroBark.rgb, vec3(0.299, 0.587, 0.114));
+          float cavityDark = smoothstep(0.16, 0.58, barkHeight);
+          barkCol *= mix(0.68, 1.06, cavityDark);
+
+          // Botanical Acer palmatum age maturation: mature gray-taupe trunk -> smooth olive-russet young twigs!
+          float maturity = vBarkData.z;
+          vec3 youngShootTint = vec3(0.54, 0.50, 0.36);
+          barkCol = mix(barkCol * vec3(0.92, 0.94, 0.78) * 0.72 + youngShootTint * 0.28, barkCol, maturity);
+
+          // Vertex-baked branch junction socket AO (natural dark creases inside limb forks!)
+          float junctionAO = vBarkData.x;
+          barkCol *= mix(0.58, 1.0, junctionAO);
+
+          // AAA Height-Lerp creeping velvet cushion moss + damp dark root soil up the nebari root flare!
+          // Linear-space deep forest moss tone matching the cushion moss bed, creeping tightly inside bark fissures!
+          float rootProx = vBarkData.y;
+          float upFacing = clamp(vBarkWorldNormal.y, 0.0, 1.0);
+          float crevice = 1.0 - smoothstep(0.12, 0.54, barkHeight);
+          float mossMask = smoothstep(0.32, 0.84, rootProx * 1.05 + crevice * 0.42 + upFacing * 0.14);
+          vec3 wetRootMoss = vec3(0.042, 0.088, 0.020);
+          // Damp earthy base darkening right at soil line
+          barkCol *= mix(1.0, 0.70, smoothstep(0.28, 1.0, rootProx));
+          barkCol = mix(barkCol, wetRootMoss, mossMask * 0.58);
+
+          // Subtle pale sage Kyoto lichen kisses on mature upward-facing trunk/limb surfaces
+          float lichenNoise = fract(sin(dot(floor(vBarkWorldPos.xz * 95.0), vec2(12.9898, 78.233))) * 43758.5453);
+          float lichenMask = smoothstep(0.55, 0.92, upFacing) * maturity * smoothstep(0.42, 0.75, barkHeight) * 0.16;
+          barkCol = mix(barkCol, vec3(0.46, 0.52, 0.42), lichenMask * (0.6 + 0.4 * lichenNoise));
+
+          // Portland rain wetness: dampens & deepens bark richness organically
+          barkCol *= mix(1.0, 0.74, uWetness * (0.55 + 0.45 * upFacing));
+
+          // Subtle winter frost rim on upward-facing dormant bark during rare cold snaps
+          barkCol = mix(barkCol, vec3(0.84, 0.89, 0.94), uFrost * smoothstep(0.5, 0.95, upFacing) * 0.32);
+
+          diffuseColor.rgb *= barkCol;
+        #endif`,
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+        // Wet rain sheen on upward-facing bark & smooth glossy young shoots
+        float wetUp = clamp(vBarkWorldNormal.y * 0.6 + 0.4, 0.0, 1.0);
+        roughnessFactor = mix(roughnessFactor, 0.44, uWetness * wetUp * 0.75);
+        roughnessFactor = mix(roughnessFactor * 0.84, roughnessFactor, vBarkData.z);`,
+      );
+  };
 
   const sapwoodMat = new THREE.MeshStandardMaterial({
     color: '#d8c39e',
@@ -513,16 +611,23 @@ export function createBonsaiTreeSystem(
   const maxLeafInstances = 1600;
   const leafGeo = createCuppedLeafClusterGeometry();
 
-  // Per-instance seasonal attributes: aAutumnMix [0..1] (green -> autumn crimson photo), aPhase (wind), aSpringTint [0..1]
+  // AAA Foliage Instanced Attributes:
+  // aAutumnMix [0..1], aPhase (wind), aSpringTint [0..1], aCanopyAO [0.45..1.0], aCanopyNormal (vec3 sphere-transferred volume normal!)
   const autumnArr = new Float32Array(maxLeafInstances);
   const phaseArr = new Float32Array(maxLeafInstances);
   const springArr = new Float32Array(maxLeafInstances);
+  const canopyAOArr = new Float32Array(maxLeafInstances);
+  const canopyNormalArr = new Float32Array(maxLeafInstances * 3);
   const autumnAttr = new THREE.InstancedBufferAttribute(autumnArr, 1);
   const phaseAttr = new THREE.InstancedBufferAttribute(phaseArr, 1);
   const springAttr = new THREE.InstancedBufferAttribute(springArr, 1);
+  const canopyAOAttr = new THREE.InstancedBufferAttribute(canopyAOArr, 1);
+  const canopyNormalAttr = new THREE.InstancedBufferAttribute(canopyNormalArr, 3);
   leafGeo.setAttribute('aAutumnMix', autumnAttr);
   leafGeo.setAttribute('aPhase', phaseAttr);
   leafGeo.setAttribute('aSpringTint', springAttr);
+  leafGeo.setAttribute('aCanopyAO', canopyAOAttr);
+  leafGeo.setAttribute('aCanopyNormal', canopyNormalAttr);
 
   const leafUniforms = {
     uTime: { value: 0 },
@@ -530,15 +635,16 @@ export function createBonsaiTreeSystem(
     uAutumnMap: { value: leafTex.autumnMap },
     uSunDir: { value: new THREE.Vector3(0.5, 0.7, 0.5).normalize() },
     uSunColor: { value: new THREE.Color('#fff4dd') },
+    uWetness: { value: 0.0 },
   };
 
   const leafMat = new THREE.MeshStandardMaterial({
     map: leafTex.greenMap,
     normalMap: leafTex.normalMap,
-    normalScale: new THREE.Vector2(0.65, 0.65),
-    alphaTest: 0.36,
+    normalScale: new THREE.Vector2(0.75, 0.75),
+    alphaTest: 0.38,
     side: THREE.DoubleSide,
-    roughness: 0.56,
+    roughness: 0.52,
     metalness: 0.02,
   });
 
@@ -548,6 +654,7 @@ export function createBonsaiTreeSystem(
     shader.uniforms.uAutumnMap = leafUniforms.uAutumnMap;
     shader.uniforms.uSunDir = leafUniforms.uSunDir;
     shader.uniforms.uSunColor = leafUniforms.uSunColor;
+    shader.uniforms.uWetness = leafUniforms.uWetness;
 
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -556,10 +663,14 @@ export function createBonsaiTreeSystem(
         attribute float aAutumnMix;
         attribute float aPhase;
         attribute float aSpringTint;
+        attribute float aCanopyAO;
+        attribute vec3 aCanopyNormal;
         uniform float uTime;
         uniform float uWindStrength;
         varying float vAutumnMix;
         varying float vSpringTint;
+        varying float vCanopyAO;
+        varying vec3 vCanopyViewNormal;
         varying vec3 vLeafWorldPos;`,
       )
       .replace(
@@ -567,13 +678,17 @@ export function createBonsaiTreeSystem(
         `#include <begin_vertex>
         vAutumnMix = aAutumnMix;
         vSpringTint = aSpringTint;
-        // Organic wind flutter stronger at outer leaf tips (uv.y)
+        vCanopyAO = aCanopyAO;
+        // Transfer sphere-projected volumetric canopy normal into view space (Guerrilla / SpeedTree normal transfer!)
+        vCanopyViewNormal = normalize( ( viewMatrix * vec4( aCanopyNormal, 0.0 ) ).xyz );
+        // Hierarchical wind: gentle branch sway + high-frequency maple tip flutter
         float flutter = uv.y * uWindStrength;
-        float w1 = sin(uTime * 1.9 + aPhase) * flutter;
-        float w2 = cos(uTime * 2.7 + aPhase * 1.37) * flutter * 0.65;
+        float gust = 0.72 + 0.28 * sin(uTime * 0.55 + aPhase * 0.3);
+        float w1 = sin(uTime * 2.0 + aPhase) * flutter * gust;
+        float w2 = cos(uTime * 2.9 + aPhase * 1.37) * flutter * 0.65 * gust;
         transformed.x += w1;
         transformed.z += w2;
-        transformed.y += sin(uTime * 1.4 + aPhase * 0.8) * flutter * 0.35;`,
+        transformed.y += sin(uTime * 1.5 + aPhase * 0.8) * flutter * 0.35;`,
       )
       .replace(
         '#include <worldpos_vertex>',
@@ -592,34 +707,59 @@ export function createBonsaiTreeSystem(
         uniform sampler2D uAutumnMap;
         uniform vec3 uSunDir;
         uniform vec3 uSunColor;
+        uniform float uWetness;
         varying float vAutumnMix;
         varying float vSpringTint;
+        varying float vCanopyAO;
+        varying vec3 vCanopyViewNormal;
         varying vec3 vLeafWorldPos;`,
+      )
+      .replace(
+        '#include <normal_fragment_begin>',
+        `#include <normal_fragment_begin>
+        // AAA Normal Transfer: blend 68% smooth canopy-volume normal + 32% curved leaf normal
+        // Eliminates harsh flat-card lighting seams and creates lush volumetric maple cloud pads!
+        normal = normalize( mix( normal, normalize( vCanopyViewNormal ), 0.68 ) );`,
       )
       .replace(
         '#include <map_fragment>',
         `#ifdef USE_MAP
           vec4 greenTexel = texture2D( map, vMapUv );
           vec4 autumnTexel = texture2D( uAutumnMap, vMapUv );
-          // Smooth photographic crossfade from lush green maple to fiery autumn momiji!
           vec4 blendedLeaf = mix( greenTexel, autumnTexel, smoothstep(0.05, 0.95, vAutumnMix) );
-          // Fresh luminous spring lime-chartreuse & coral tip blush during spring bud-break!
+          // Fresh luminous spring lime-chartreuse & delicate coral tip blush
           vec3 springFresh = blendedLeaf.rgb * vec3(1.16, 1.18, 0.82) + vec3(0.05, 0.02, 0.0) * vMapUv.y;
           blendedLeaf.rgb = mix( blendedLeaf.rgb, springFresh, vSpringTint );
           if (vAutumnMix < 0.5) blendedLeaf.a = greenTexel.a;
           else blendedLeaf.a = autumnTexel.a;
+
+          // Rich colored interior canopy Ambient Occlusion (deep emerald/crimson core, luminous outer crown!)
+          vec3 aoCoreColor = mix( vec3(0.36, 0.46, 0.28), vec3(0.46, 0.14, 0.10), vAutumnMix );
+          vec3 canopyAOCol = mix( aoCoreColor, vec3(1.06), smoothstep(0.35, 1.0, vCanopyAO) );
+          blendedLeaf.rgb *= canopyAOCol;
+
           diffuseColor *= blendedLeaf;
         #endif`,
       )
       .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+        // Subtle waxy maple leaf cuticle specular sheen, enhanced organically during Portland rain!
+        roughnessFactor = mix(0.48, 0.24, uWetness * 0.85);`,
+      )
+      .replace(
         '#include <lights_fragment_end>',
         `#include <lights_fragment_end>
-        // Physical backlit leaf subsurface translucency (warm sunlit glow through thin maple lobes!)
+        // Frostbite Thickness-Modulated Subsurface Translucency (thin lamina glows warmly, thicker veins stay crisp!)
         vec3 leafViewDir = normalize(cameraPosition - vLeafWorldPos);
-        float backLight = pow(clamp(dot(leafViewDir, -normalize(uSunDir)), 0.0, 1.0), 2.5);
-        float rimGlow = clamp(dot(normalize(uSunDir), vec3(0.0, 1.0, 0.0)) * 0.6 + 0.4, 0.15, 1.0);
-        vec3 sssTint = mix(vec3(0.45, 0.72, 0.14), vec3(0.95, 0.34, 0.08), vAutumnMix);
-        reflectedLight.directDiffuse += diffuseColor.rgb * sssTint * uSunColor * (0.14 + backLight * 0.52) * rimGlow;`,
+        vec3 sunDirN = normalize(uSunDir);
+        float backLight = pow(clamp(dot(leafViewDir, -sunDirN), 0.0, 1.0), 2.8);
+        float wrapLight = clamp(dot(sunDirN, vec3(0.0, 1.0, 0.0)) * 0.55 + 0.45, 0.15, 1.0);
+        // Estimate membrane thinness from color brightness & tip proximity (midribs/petioles are darker -> thicker)
+        float laminaLuma = dot(diffuseColor.rgb, vec3(0.3, 0.6, 0.1));
+        float translucency = smoothstep(0.08, 0.48, laminaLuma) * (0.45 + 0.55 * vCanopyAO);
+        vec3 sssTint = mix(vec3(0.48, 0.78, 0.12), vec3(1.0, 0.32, 0.06), vAutumnMix);
+        reflectedLight.directDiffuse += diffuseColor.rgb * sssTint * uSunColor * (0.16 + backLight * 0.68) * wrapLight * translucency;`,
       );
   };
 
@@ -637,7 +777,9 @@ export function createBonsaiTreeSystem(
     localOffset: THREE.Vector3;
     baseEuler: THREE.Euler;
     baseScale: number;
-    sunExposure: number; // higher at outer top crown -> turns crimson earlier in autumn!
+    sunExposure: number;
+    canopyAO: number;
+    canopyNormal: THREE.Vector3;
     seed: number;
     droppedInAutumn: boolean;
     colorJitter: THREE.Color;
@@ -880,10 +1022,13 @@ export function createBonsaiTreeSystem(
 
     const positions: number[] = [];
     const uvs: number[] = [];
+    const barkData: number[] = [];
     const indices: number[] = [];
 
     let accumDist = 0;
     const seed = chain[0].seed;
+    const baseOrder = chain[0].order;
+    const maturityBase = isMainTrunk || isRoot ? 1.0 : Math.max(0.0, 1.0 - (baseOrder - 0.35) * 0.32);
 
     for (let i = 0; i <= totalSteps; i++) {
       const u = i / totalSteps;
@@ -925,6 +1070,15 @@ export function createBonsaiTreeSystem(
       const center = points[i];
       const vCoord = accumDist / Math.max(0.032, knotRadii[0] * 4.8);
 
+      // AAA Vertex-Baked Bark Masks:
+      // 1) Branch junction socket AO (darkens tight branch crotch collar cleanly)
+      const junctionAO = !isMainTrunk && !isRoot && u < 0.16 ? 0.35 + (u / 0.16) * 0.65 : 1.0;
+      // 2) Root proximity [0..1] for damp soil darkening & Height-Lerp creeping moss up the nebari
+      const heightAboveSoil = center.y - soilCenterY;
+      const rootProx = Math.max(0, Math.min(1, 1 - (heightAboveSoil + 0.004) / 0.030));
+      // 3) Botanical Acer palmatum bark maturity (mature trunk -> olive-russet smooth young twigs)
+      const maturity = Math.max(0, Math.min(1, maturityBase * (1 - u * (isMainTrunk ? 0.22 : 0.38))));
+
       for (let j = 0; j <= radialSegs; j++) {
         const ju = j / radialSegs;
         const theta = ju * Math.PI * 2;
@@ -936,8 +1090,11 @@ export function createBonsaiTreeSystem(
           const fluteStrength = (1 - u / 0.28) * 0.18;
           localR *= 1 + Math.sin(theta * 5 + 0.4) * fluteStrength;
         }
-        // Subtle natural organic bark contour undulation
-        localR *= 1 + Math.sin(theta * 3 + accumDist * 28 + seed) * 0.025;
+        // AAA Silhouette Bark Micro-Displacement (organic gnarled bark ridge contour on trunk & primary limbs!)
+        const ridge1 = Math.sin(theta * 3 + accumDist * 28 + seed) * 0.028;
+        const ridge2 = Math.cos(theta * 7 - accumDist * 55 + seed * 1.7) * 0.014 * maturity;
+        const ridge3 = Math.sin(theta * 11 + accumDist * 95 + seed * 2.3) * 0.008 * maturity;
+        localR *= 1 + ridge1 + ridge2 + ridge3;
 
         positions.push(
           center.x + (N.x * cos + B.x * sin) * localR,
@@ -945,6 +1102,7 @@ export function createBonsaiTreeSystem(
           center.z + (N.z * cos + B.z * sin) * localR,
         );
         uvs.push(ju, vCoord);
+        barkData.push(junctionAO, rootProx, maturity, 0.5 + (ridge1 + ridge2) * 8);
       }
     }
 
@@ -966,6 +1124,7 @@ export function createBonsaiTreeSystem(
     const botPt = points[0];
     positions.push(botPt.x, botPt.y, botPt.z);
     uvs.push(0.5, 0.0);
+    barkData.push(0.4, 1.0, maturityBase, 0.5);
     for (let j = 0; j < radialSegs; j++) {
       indices.push(j + 1, j, botCenterIdx);
     }
@@ -975,6 +1134,7 @@ export function createBonsaiTreeSystem(
     const tipPt = points[totalSteps];
     positions.push(tipPt.x, tipPt.y, tipPt.z);
     uvs.push(0.5, totalLen * 10);
+    barkData.push(1.0, 0.0, maturityBase * 0.65, 0.5);
     const lastRingStart = totalSteps * stride;
     for (let j = 0; j < radialSegs; j++) {
       indices.push(lastRingStart + j, lastRingStart + j + 1, capCenterIdx);
@@ -983,6 +1143,7 @@ export function createBonsaiTreeSystem(
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
     geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    geo.setAttribute('aBarkData', new THREE.Float32BufferAttribute(barkData, 4));
     geo.setIndex(indices);
     geo.computeVertexNormals();
     return geo;
@@ -1016,6 +1177,7 @@ export function createBonsaiTreeSystem(
     const allPos: number[] = [];
     const allNorm: number[] = [];
     const allUv: number[] = [];
+    const allBarkData: number[] = [];
     const allIdx: number[] = [];
     let vertBase = 0;
 
@@ -1083,12 +1245,14 @@ export function createBonsaiTreeSystem(
       const p = chainGeo.attributes.position;
       const n = chainGeo.attributes.normal;
       const uv = chainGeo.attributes.uv;
+      const bd = chainGeo.attributes.aBarkData;
       const idx = chainGeo.index!;
 
       for (let i = 0; i < p.count; i++) {
         allPos.push(p.getX(i), p.getY(i), p.getZ(i));
         allNorm.push(n.getX(i), n.getY(i), n.getZ(i));
         allUv.push(uv.getX(i), uv.getY(i));
+        allBarkData.push(bd.getX(i), bd.getY(i), bd.getZ(i), bd.getW(i));
       }
       for (let i = 0; i < idx.count; i++) {
         allIdx.push(idx.getX(i) + vertBase);
@@ -1161,6 +1325,7 @@ export function createBonsaiTreeSystem(
     mergedGeo.setAttribute('position', new THREE.Float32BufferAttribute(allPos, 3));
     mergedGeo.setAttribute('normal', new THREE.Float32BufferAttribute(allNorm, 3));
     mergedGeo.setAttribute('uv', new THREE.Float32BufferAttribute(allUv, 2));
+    mergedGeo.setAttribute('aBarkData', new THREE.Float32BufferAttribute(allBarkData, 4));
     mergedGeo.setIndex(allIdx);
 
     const woodMesh = new THREE.Mesh(mergedGeo, barkMat);
@@ -1204,14 +1369,27 @@ export function createBonsaiTreeSystem(
           Math.sin(angle) * spreadR,
         );
 
-        // Compute sun exposure [0..1] based on height + outer radius (outer crown turns crimson first!)
+        // Compute volumetric crown-normal & interior depth AO (Guerrilla / SpeedTree Normal Transfer!)
         const samplePos = tf.startPos.clone().lerp(tf.endPos, Math.min(1, t)).add(localOffset);
         const hNorm = Math.max(0, Math.min(1, (samplePos.y - (soilCenterY + 0.08)) / Math.max(0.18, maxY - soilCenterY)));
         const rNorm = Math.min(1, Math.hypot(samplePos.x, samplePos.z) / 0.17);
         const sunExposure = Math.min(1, hNorm * 0.62 + rNorm * 0.38 + (rand() - 0.5) * 0.22);
 
+        // Local pad volumetric normal: points smoothly outward & upward from the twig/pad center!
+        const padCenter = tf.startPos.clone().lerp(tf.endPos, 0.55);
+        padCenter.y -= 0.022;
+        const crownRef = new THREE.Vector3(0, soilCenterY + (maxY - soilCenterY) * 0.56, 0);
+        const padOut = samplePos.clone().sub(padCenter).normalize();
+        const crownOut = samplePos.clone().sub(crownRef).normalize();
+        const canopyNormal = padOut.multiplyScalar(0.55).addScaledVector(crownOut, 0.45);
+        canopyNormal.y += 0.38;
+        canopyNormal.normalize();
+
+        // Depth-in-canopy Ambient Occlusion: shadowed core near inner branches (0.44), luminous sun-kissed tips (1.0)
+        const canopyAO = Math.max(0.42, Math.min(1.0, 0.42 + hNorm * 0.34 + rNorm * 0.26 + (isTerminal ? 0.1 : -0.06)));
+
         // Slight organic brightness/hue jitter per cluster so canopy has painterly photographic depth
-        const shade = 0.84 + rand() * 0.28;
+        const shade = 0.86 + rand() * 0.24;
         const colorJitter = new THREE.Color(shade, shade * (0.97 + rand() * 0.06), shade * (0.94 + rand() * 0.08));
 
         leafSlots.push({
@@ -1223,8 +1401,10 @@ export function createBonsaiTreeSystem(
             rand() * Math.PI * 2,
             (rand() - 0.5) * 0.45,
           ),
-          baseScale: 0.72 + rand() * 0.56,
+          baseScale: 0.72 + rand() * 0.54,
           sunExposure,
+          canopyAO,
+          canopyNormal,
           seed: node.seed + i * 31,
           droppedInAutumn: false,
           colorJitter,
@@ -1295,6 +1475,10 @@ export function createBonsaiTreeSystem(
       autumnArr[i] = autumnMix;
       phaseArr[i] = (slot.seed % 628) * 0.01;
       springArr[i] = springTintBase;
+      canopyAOArr[i] = slot.canopyAO;
+      canopyNormalArr[i * 3] = slot.canopyNormal.x;
+      canopyNormalArr[i * 3 + 1] = slot.canopyNormal.y;
+      canopyNormalArr[i * 3 + 2] = slot.canopyNormal.z;
     }
 
     leafMesh.instanceMatrix.needsUpdate = true;
@@ -1302,6 +1486,8 @@ export function createBonsaiTreeSystem(
     autumnAttr.needsUpdate = true;
     phaseAttr.needsUpdate = true;
     springAttr.needsUpdate = true;
+    canopyAOAttr.needsUpdate = true;
+    canopyNormalAttr.needsUpdate = true;
   }
 
   let lastSeasonKey = '';
@@ -1313,8 +1499,12 @@ export function createBonsaiTreeSystem(
     onLeafFall?: (worldPos: THREE.Vector3, color: THREE.Color) => void,
     sunDir?: THREE.Vector3,
     sunColor?: THREE.Color,
+    wetness = 0,
   ) {
     leafUniforms.uTime.value += dt;
+    leafUniforms.uWetness.value = wetness;
+    barkUniforms.uWetness.value = wetness;
+    barkUniforms.uFrost.value = seasonInfo.frostFactor;
     if (sunDir) leafUniforms.uSunDir.value.copy(sunDir).normalize();
     if (sunColor) leafUniforms.uSunColor.value.copy(sunColor);
     // Breeze slightly brisker in Autumn

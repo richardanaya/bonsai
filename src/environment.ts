@@ -9,6 +9,7 @@ export interface OutdoorEnvironment {
   fillLight: THREE.DirectionalLight;
   tableTopY: number;
   updateAtmosphere: (seasonInfo: SeasonInfo, hourOfDay: number, dt: number, dayOfYear?: number) => void;
+  getWetness: () => number;
   spawnFallingLeaf: (worldPos: THREE.Vector3, color: THREE.Color) => void;
   clearFallingLeaves: () => void;
   updatePMREM: (renderer: THREE.WebGLRenderer, seasonInfo: SeasonInfo, hourOfDay: number) => void;
@@ -909,6 +910,7 @@ export function createOutdoorEnvironment(scene: THREE.Scene): OutdoorEnvironment
     fillLight,
     tableTopY,
     updateAtmosphere,
+    getWetness: () => smoothWetness,
     spawnFallingLeaf,
     clearFallingLeaves,
     updatePMREM,

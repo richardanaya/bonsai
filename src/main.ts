@@ -545,6 +545,7 @@ function animate(now: number) {
     (pos, col) => env.spawnFallingLeaf(pos, col),
     env.sunLight.position,
     env.sunLight.color,
+    env.getWetness(),
   );
 
   let hoveredDir: THREE.Vector3 | null = null;
