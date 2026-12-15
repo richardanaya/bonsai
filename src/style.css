@@ -12,11 +12,44 @@ body,
   width: 100%;
   height: 100%;
   overflow: hidden;
-  background: #1b1e21;
+  background: #080808;
   font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
   color: #f4efe6;
   user-select: none;
   -webkit-font-smoothing: antialiased;
+}
+
+/* Full-screen black loading overlay with minimal spinner */
+.loading-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  background: #080808;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 1;
+  transition: opacity 0.45s ease;
+}
+
+.loading-screen.loaded {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.loading-spinner {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 2px solid rgba(244, 239, 230, 0.14);
+  border-top-color: rgba(232, 146, 92, 0.92);
+  animation: bonsai-spin 0.85s linear infinite;
+}
+
+@keyframes bonsai-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 #canvas-root canvas {
@@ -34,7 +67,7 @@ body.mode-bend.dragging #canvas-root canvas { cursor: grabbing; }
 body.mode-trim #canvas-root canvas {
   cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='3.2' fill='%23ffffff' fill-opacity='0.92' stroke='%23181614' stroke-width='1.2'/%3E%3C/svg%3E") 8 8, crosshair;
 }
-body.mode-water #canvas-root canvas { cursor: pointer; }
+body.hover-prop #canvas-root canvas { cursor: pointer !important; }
 
 /* Minimalist Japanese Craft Frosted Glass HUD */
 .hud-card {
@@ -334,10 +367,46 @@ body.mode-water #canvas-root canvas { cursor: pointer; }
 .hud-bottom-right {
   bottom: 16px;
   right: 16px;
-  padding: 8px 10px;
+  padding: 10px 11px 9px;
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+
+.clock-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 3px 6px;
+  border-bottom: 1px solid rgba(255, 245, 232, 0.12);
+}
+
+.clock-date {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+}
+
+.month-jp {
+  font-family: 'Cormorant Garamond', 'Hiragino Mincho ProN', 'Yu Mincho', serif;
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: #f3c49d;
+}
+
+.date-en {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: #f7f2e9;
+  letter-spacing: 0.01em;
+}
+
+.time-label {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: rgba(244, 239, 230, 0.72);
 }
 
 .time-row,

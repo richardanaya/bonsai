@@ -17,6 +17,7 @@ import { createBonsaiToolsAndProps } from './shears';
 import { BonsaiAudio } from './audio';
 import { clearBonsaiState, cloneState, loadBonsaiState, saveBonsaiState } from './storage';
 import { createPhotographicCompositor } from './compositing';
+import { whenAllTexturesReady } from './textures';
 
 // ---------------------------------------------------------------------------
 // 1. Renderer, Scene & Camera Setup (Physically Accurate ACES Filmic PBR)
@@ -85,7 +86,7 @@ if (loaded.wasRestored && loaded.elapsedRealSeconds > 5 && state.timeSpeed > 0) 
       state.totalSimDays += stepDays;
       state.dayOfYear = (state.dayOfYear + stepDays) % 365;
       state.hourOfDay = (state.hourOfDay + stepDays * 24) % 24;
-      state.soilMoisture = Math.max(0.18, state.soilMoisture - stepDays * 0.08);
+      state.soilMoisture = 0.78;
       const info = getSeasonInfo(state.totalSimDays, state.dayOfYear);
       tree.simulateGrowth(state, stepDays, info);
     }
@@ -106,6 +107,7 @@ wiring.rebuildWires(state, tree);
 let activeTool: ToolMode = 'inspect';
 let activeGauge: WireGauge = 1.8;
 let hoveredNodeId: number | null = null;
+let hoveredPropTool: 'wire' | 'trim' | null = null;
 let selectedNodeId: number | null = null;
 let hoverPoint: THREE.Vector3 | null = null;
 let hoverCutT = 0.25;
@@ -116,11 +118,12 @@ let lastPointerX = 0;
 let lastPointerY = 0;
 let dragMoved = false;
 
+const elLoadingScreen = document.getElementById('loading-screen')!;
 const elSeasonPill = document.getElementById('season-pill')!;
-const elDateLabel = document.getElementById('date-label')!;
+const elMonthJp = document.getElementById('month-jp')!;
+const elDateEn = document.getElementById('date-en')!;
+const elTimeLabel = document.getElementById('time-label')!;
 const elAgeLabel = document.getElementById('age-label')!;
-const elMoistureBar = document.getElementById('moisture-bar')!;
-const elMoistureVal = document.getElementById('moisture-val')!;
 const elWireCountVal = document.getElementById('wire-count-val')!;
 const elSaveInd = document.getElementById('save-indicator')!;
 const elToolHint = document.getElementById('tool-hint')!;
@@ -153,12 +156,11 @@ if (loaded.wasRestored && loaded.elapsedRealSeconds > 60) {
 }
 
 const TOOL_HINTS: Record<ToolMode, string> = {
-  inspect: 'Drag to orbit · Scroll to zoom · Click any branch to inspect',
-  wire: 'Click any branch or trunk segment to wrap annealed copper wire',
+  inspect: 'Drag to orbit · Click the copper spool or shears on the table to pick them up',
+  wire: 'Click any branch to wrap copper wire · Click the copper spool again to put it down',
   bend: 'Click & drag any copper-wired branch in 3D to sculpt its curve',
   unwire: 'Click a wired branch to snip off its copper coil',
-  trim: 'Hover a branch to position the Japanese Hasami shears · Click to snip',
-  water: 'Click the pot or Akadama soil to water your bonsai',
+  trim: 'Hover a branch to aim the Hasami shears · Click to snip · Click shears spot to put down',
 };
 
 function setTool(tool: ToolMode) {
@@ -274,12 +276,10 @@ function updateHUD() {
   const hrs = Math.floor(state.hourOfDay);
   const mins = Math.floor((state.hourOfDay - hrs) * 60);
   const timeStr = `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}`;
-  elDateLabel.textContent = `${seasonInfo.monthName} ${seasonInfo.dayOfMonth} · ${timeStr}`;
+  elMonthJp.textContent = seasonInfo.monthJapanese;
+  elDateEn.textContent = `${seasonInfo.monthName} ${seasonInfo.dayOfMonth}`;
+  elTimeLabel.textContent = timeStr;
   elAgeLabel.textContent = `Year ${seasonInfo.treeYear}`;
-
-  const mPct = Math.round(state.soilMoisture * 100);
-  elMoistureBar.style.width = `${mPct}%`;
-  elMoistureVal.textContent = `${mPct}%`;
 
   const wiredCount = state.nodes.filter((n) => n.wire !== null).length;
   elWireCountVal.textContent = String(wiredCount);
@@ -460,7 +460,6 @@ window.addEventListener('keydown', (e) => {
     '3': 'bend',
     '4': 'unwire',
     '5': 'trim',
-    '6': 'water',
   };
   if (keyMap[e.key]) setTool(keyMap[e.key]);
   if (e.key === 'Escape') {
@@ -501,6 +500,20 @@ function raycastBranches(): { nodeId: number; point: THREE.Vector3; cutT: number
   return { nodeId, point: hit.point.clone(), cutT };
 }
 
+function raycastProps(): 'wire' | 'trim' | null {
+  raycaster.setFromCamera(pointerNDC, camera);
+  const hits = raycaster.intersectObjects(tools.group.children, true);
+  for (const h of hits) {
+    let cur: THREE.Object3D | null = h.object;
+    while (cur) {
+      const pt = cur.userData?.propTool as 'wire' | 'trim' | undefined;
+      if (pt) return pt;
+      cur = cur.parent;
+    }
+  }
+  return null;
+}
+
 renderer.domElement.addEventListener('pointermove', (e) => {
   updatePointerNDC(e);
 
@@ -532,14 +545,19 @@ renderer.domElement.addEventListener('pointermove', (e) => {
     return;
   }
 
-  // Hover raycasting for highlights, shears tracking, and branch preview
-  if (activeTool === 'water') {
+  // Check clickable tabletop props (copper wire spool & Japanese Hasami shears)
+  const propHit = raycastProps();
+  hoveredPropTool = propHit;
+  document.body.classList.toggle('hover-prop', propHit !== null);
+
+  if (propHit !== null) {
     hoveredNodeId = null;
     hoverPoint = null;
     tree.setHighlight(null, null);
     return;
   }
 
+  // Hover raycasting for branch highlights, shears tracking, and inspector preview
   const hit = raycastBranches();
   if (hit) {
     hoveredNodeId = hit.nodeId;
@@ -564,6 +582,32 @@ renderer.domElement.addEventListener('pointerdown', (e) => {
   camAnimGoal = null;
   updatePointerNDC(e);
 
+  // Clicking directly on the coiled copper wire spool or forged Hasami shears toggles that tool!
+  const propHit = raycastProps();
+  if (propHit === 'wire') {
+    if (activeTool === 'wire') {
+      setTool('inspect');
+      audio.playWireWrap(true);
+      showToast('Put down copper wire');
+    } else {
+      setTool('wire');
+      audio.playWireWrap(false);
+      showToast('Picked up annealed copper wire');
+    }
+    return;
+  }
+  if (propHit === 'trim') {
+    if (activeTool === 'trim') {
+      setTool('inspect');
+      showToast('Set down Hasami shears');
+    } else {
+      setTool('trim');
+      audio.playSnip();
+      showToast('Picked up Japanese Hasami shears');
+    }
+    return;
+  }
+
   if (activeTool === 'bend') {
     const hit = raycastBranches();
     if (hit) {
@@ -580,20 +624,6 @@ renderer.domElement.addEventListener('pointerdown', (e) => {
         showToast('Wrap this branch with copper wire first to hold a bend');
       }
     }
-    return;
-  }
-
-  if (activeTool === 'water') {
-    raycaster.setFromCamera(pointerNDC, camera);
-    const soilHit = raycaster.intersectObject(pot.soilMesh, false);
-    const targetPt = soilHit.length > 0 ? soilHit[0].point : new THREE.Vector3(0, pot.soilCenterY, 0);
-    state.soilMoisture = Math.min(1.0, state.soilMoisture + 0.34);
-    pot.triggerWaterSplash(targetPt);
-    pot.updatePotState(state.soilMoisture, seasonInfo);
-    audio.playWater();
-    updateHUD();
-    markDirtyAndSave();
-    showToast('Watered Akadama soil & cushion moss');
     return;
   }
 
@@ -748,12 +778,6 @@ updateHUD();
     }
     return ok;
   },
-  waterNow: () => {
-    state.soilMoisture = 1.0;
-    pot.triggerWaterSplash(new THREE.Vector3(0, pot.soilCenterY, 0));
-    pot.updatePotState(state.soilMoisture, seasonInfo);
-    updateHUD();
-  },
   fastForwardDays: (days: number) => {
     const steps = Math.max(1, Math.ceil(days / 7));
     const stepD = days / steps;
@@ -783,7 +807,17 @@ let lastPmremHour = state.hourOfDay;
 let lastPmremSeason = seasonInfo.season;
 
 function animate(now: number) {
-  requestAnimationFrame(animate);
+  // Keep black loading screen + spinner visible until ALL photographic PBR textures + first frames are ready
+whenAllTexturesReady().then(() => {
+  requestAnimationFrame(() => {
+    requestAnimationFrame(() => {
+      elLoadingScreen.classList.add('loaded');
+      window.setTimeout(() => elLoadingScreen.remove(), 500);
+    });
+  });
+});
+
+requestAnimationFrame(animate);
   const dt = Math.min(0.05, (now - lastFrameTime) / 1000);
   lastFrameTime = now;
 
@@ -812,19 +846,8 @@ function animate(now: number) {
       state.hourOfDay = (state.hourOfDay + simSeconds / 3600) % 24;
     }
 
-    // Natural outdoor moisture evaporation (faster in Summer, slower in Winter)
-    const evapRate =
-      seasonInfo.season === 'summer'
-        ? 0.16
-        : seasonInfo.season === 'winter'
-          ? 0.04
-          : 0.09;
-    // Gentle occasional natural rainfall when fast-forwarding across weeks/months so outdoor bonsai thrives!
-    if (state.timeSpeed >= 86400 && Math.sin(state.totalSimDays * 0.9) > 0.72) {
-      state.soilMoisture = Math.min(0.92, state.soilMoisture + simDays * 0.25);
-    } else {
-      state.soilMoisture = Math.max(0.16, state.soilMoisture - simDays * evapRate);
-    }
+    // Keep soil naturally healthy & balanced outdoors (no watering maintenance needed)
+    state.soilMoisture = 0.78;
 
     seasonInfo = getSeasonInfo(state.totalSimDays, state.dayOfYear);
 
@@ -869,6 +892,8 @@ function animate(now: number) {
     activeTool === 'trim' ? hoverPoint : null,
     hoveredDir,
     camera.position,
+    hoveredPropTool,
+    activeTool === 'wire',
   );
 
   // Throttled HUD & localStorage autosave
@@ -890,5 +915,15 @@ function animate(now: number) {
   const focusDistance = camera.position.distanceTo(controls.target);
   compositor.render(dt, focusDistance, seasonInfo, state.hourOfDay);
 }
+
+// Keep black loading screen + spinner visible until ALL photographic PBR textures + first frames are ready
+whenAllTexturesReady().then(() => {
+  requestAnimationFrame(() => {
+    requestAnimationFrame(() => {
+      elLoadingScreen.classList.add('loaded');
+      window.setTimeout(() => elLoadingScreen.remove(), 500);
+    });
+  });
+});
 
 requestAnimationFrame(animate);

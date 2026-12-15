@@ -1,4 +1,4 @@
-export type ToolMode = 'inspect' | 'wire' | 'unwire' | 'bend' | 'trim' | 'water';
+export type ToolMode = 'inspect' | 'wire' | 'unwire' | 'bend' | 'trim';
 
 export type Season = 'spring' | 'summer' | 'autumn' | 'winter';
 
@@ -110,6 +110,8 @@ export interface SeasonInfo {
   label: string;
   /** Month name e.g. "October" */
   monthName: string;
+  /** Japanese month name in kanji e.g. "十月" */
+  monthJapanese: string;
   /** Day of month 1..30 */
   dayOfMonth: number;
   /** Tree age in years (1-based) */
@@ -156,6 +158,10 @@ export function getSeasonInfo(totalSimDays: number, dayOfYear: number): SeasonIn
     'January', 'February', 'March', 'April', 'May', 'June',
     'July', 'August', 'September', 'October', 'November', 'December',
   ];
+  const monthJapaneseNames = [
+    '一月', '二月', '三月', '四月', '五月', '六月',
+    '七月', '八月', '九月', '十月', '十一月', '十二月',
+  ];
   const monthDays = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
   let rem = Math.floor(calDay);
   let m = 0;
@@ -164,6 +170,7 @@ export function getSeasonInfo(totalSimDays: number, dayOfYear: number): SeasonIn
     m++;
   }
   const monthName = monthNames[m];
+  const monthJapanese = monthJapaneseNames[m];
   const dayOfMonth = rem + 1;
 
   // Foliage scale curve across year
@@ -197,6 +204,7 @@ export function getSeasonInfo(totalSimDays: number, dayOfYear: number): SeasonIn
     seasonProgress,
     label,
     monthName,
+    monthJapanese,
     dayOfMonth,
     treeYear: Math.max(1, Math.floor(totalSimDays / 365) + 1),
     foliageScale,

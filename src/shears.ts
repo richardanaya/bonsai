@@ -3,6 +3,8 @@ import { createCopperWireMaps } from './textures';
 
 export interface BonsaiToolsAndProps {
   group: THREE.Group;
+  /** Clickable tabletop hit targets for direct selection/deselection of wire spool & shears */
+  propHitGroup: THREE.Group;
   /** Updates the 3D Japanese Hasami bonsai shears (resting on wood table OR tracking hovered branch in 3D!) */
   updateShears: (
     dt: number,
@@ -10,6 +12,8 @@ export interface BonsaiToolsAndProps {
     targetWorldPos: THREE.Vector3 | null,
     branchDir: THREE.Vector3 | null,
     cameraPos: THREE.Vector3,
+    hoveredProp?: 'wire' | 'trim' | null,
+    wireActive?: boolean,
   ) => void;
   /** Plays crisp blade-snip closing animation */
   triggerSnip: () => void;
@@ -30,6 +34,9 @@ export function createBonsaiToolsAndProps(
 ): BonsaiToolsAndProps {
   const group = new THREE.Group();
   scene.add(group);
+
+  const propHitGroup = new THREE.Group();
+  group.add(propHitGroup);
 
   // -------------------------------------------------------------------------
   // 1. Japanese Forged High-Carbon Steel "Hasami" Butterfly Bonsai Shears
@@ -122,9 +129,9 @@ export function createBonsaiToolsAndProps(
   pivotPin.castShadow = true;
   shearsRoot.add(pivotPin);
 
-  // Resting table pose prominently & completely unobstructed on the right side of the cedar wood table
-  const restPos = new THREE.Vector3(0.30, tableTopY + 0.0055, -0.02);
-  const restQuat = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, -0.52, 0));
+  // Resting table pose prominently & completely unobstructed beside the pot & clear of bottom-right clock HUD
+  const restPos = new THREE.Vector3(0.255, tableTopY + 0.0055, -0.045);
+  const restQuat = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, -0.58, 0));
 
   shearsRoot.position.copy(restPos);
   shearsRoot.quaternion.copy(restQuat);
@@ -139,12 +146,16 @@ export function createBonsaiToolsAndProps(
   const targetPosSmooth = restPos.clone();
   const targetQuatSmooth = restQuat.clone();
 
+  let spoolLift = 0;
+
   function updateShears(
     dt: number,
     active: boolean,
     targetWorldPos: THREE.Vector3 | null,
     branchDir: THREE.Vector3 | null,
     cameraPos: THREE.Vector3,
+    hoveredProp: 'wire' | 'trim' | null = null,
+    wireActive = false,
   ) {
     let desiredJaw = 0.04;
 
@@ -160,15 +171,17 @@ export function createBonsaiToolsAndProps(
     } else if (active && targetWorldPos) {
       desiredJaw = 0.32; // Open jaws ready to cleanly snip the hovered branch!
     } else if (active) {
-      desiredJaw = 0.20;
+      desiredJaw = 0.22;
+    } else if (hoveredProp === 'trim') {
+      desiredJaw = 0.14; // Subtle inviting blade open when hovering shears on the table!
     }
 
     jawAngle += (desiredJaw - jawAngle) * Math.min(1, dt * 24);
     leftHalf.rotation.y = jawAngle;
     rightHalf.rotation.y = -jawAngle;
 
-    let goalPos = restPos;
-    let goalQuat = restQuat;
+    let goalPos = restPos.clone();
+    let goalQuat = restQuat.clone();
 
     if (active && targetWorldPos) {
       // Position shear blade notch (~0.036m ahead of pivot) right around the hovered branch!
@@ -189,6 +202,9 @@ export function createBonsaiToolsAndProps(
       const basis = new THREE.Matrix4().makeBasis(right, orthoUp, forward);
       goalQuat = new THREE.Quaternion().setFromRotationMatrix(basis);
       goalPos = targetWorldPos.clone().addScaledVector(forward, -0.038);
+    } else if (active || hoveredProp === 'trim') {
+      // Subtle tactile lift off the cedar planks when hovered or picked up!
+      goalPos.y += active ? 0.012 : 0.0055;
     }
 
     const lerpRate = Math.min(1, dt * 14);
@@ -196,6 +212,13 @@ export function createBonsaiToolsAndProps(
     targetQuatSmooth.slerp(goalQuat, lerpRate);
     shearsRoot.position.copy(targetPosSmooth);
     shearsRoot.quaternion.copy(targetQuatSmooth);
+
+    // Subtle tactile lift & warm metallic highlight on the coiled copper spool when hovered or active!
+    const desiredSpoolLift = wireActive ? 0.009 : hoveredProp === 'wire' ? 0.005 : 0;
+    spoolLift += (desiredSpoolLift - spoolLift) * Math.min(1, dt * 14);
+    spoolGroup.position.y = tableTopY + 0.002 + spoolLift;
+    coilMat.emissive.set(wireActive ? '#3a1707' : hoveredProp === 'wire' ? '#240e04' : '#000000');
+    forgedSteelMat.emissive.set(active ? '#1d1c1b' : hoveredProp === 'trim' ? '#121212' : '#000000');
   }
 
   // -------------------------------------------------------------------------
@@ -246,8 +269,34 @@ export function createBonsaiToolsAndProps(
   tieMesh.castShadow = true;
   spoolGroup.add(tieMesh);
 
+  // Tag visible meshes AND generous transparent hit pads so clicking ANY part of the copper spool or shears works reliably!
+  spoolGroup.traverse((o) => {
+    o.userData.propTool = 'wire';
+  });
+  shearsRoot.traverse((o) => {
+    o.userData.propTool = 'trim';
+  });
+
+  const propHitMat = new THREE.MeshBasicMaterial({
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+    colorWrite: false,
+  });
+  const spoolHit = new THREE.Mesh(new THREE.CylinderGeometry(0.078, 0.078, 0.04, 16), propHitMat);
+  spoolHit.position.set(-0.34, tableTopY + 0.018, -0.06);
+  spoolHit.userData = { propTool: 'wire', skipAO: true };
+  propHitGroup.add(spoolHit);
+
+  const shearsHit = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.045, 0.22), propHitMat);
+  shearsHit.position.set(0.265, tableTopY + 0.018, -0.07);
+  shearsHit.rotation.y = -0.58;
+  shearsHit.userData = { propTool: 'trim', skipAO: true };
+  propHitGroup.add(shearsHit);
+
   return {
     group,
+    propHitGroup,
     updateShears,
     triggerSnip,
   };

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { SeasonInfo } from './types';
-import { createHouseSidingTextures, createWeatheredWoodTextures } from './textures';
+import { createHouseSidingTextures, createWeatheredWoodTextures, trackAssetPromise } from './textures';
 
 export interface OutdoorEnvironment {
   group: THREE.Group;
@@ -538,7 +538,14 @@ export function createOutdoorEnvironment(scene: THREE.Scene): OutdoorEnvironment
 
   // Falling Autumn Maple Leaves using our real photographic RGBA Japanese Maple leaf sprite!
   const maxFallen = 75;
-  const fallenLeafTex = new THREE.TextureLoader().load('./textures/maple-leaf-autumn.webp');
+  let resolveFallen!: () => void;
+  trackAssetPromise(new Promise<void>((res) => { resolveFallen = res; }));
+  const fallenLeafTex = new THREE.TextureLoader().load(
+    './textures/maple-leaf-autumn.webp',
+    () => resolveFallen(),
+    undefined,
+    () => resolveFallen(),
+  );
   fallenLeafTex.colorSpace = THREE.SRGBColorSpace;
   const fallenLeafGeo = new THREE.PlaneGeometry(0.032, 0.032);
   const fallenLeafMat = new THREE.MeshStandardMaterial({

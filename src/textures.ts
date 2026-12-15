@@ -12,6 +12,17 @@ export interface LeafTexturePair {
   normalMap: THREE.Texture;
 }
 
+const pendingAssetPromises: Promise<void>[] = [];
+
+export function trackAssetPromise(p: Promise<void>): void {
+  pendingAssetPromises.push(p);
+}
+
+/** Resolves once every photographic WebP texture and derived PBR normal/roughness map has finished loading */
+export function whenAllTexturesReady(): Promise<void> {
+  return Promise.all(pendingAssetPromises).then(() => undefined);
+}
+
 // Fast deterministic 2D value noise & FBM for procedural siding + copper micro-anisotropy + instant fallback
 function hash2(ix: number, iy: number, seed: number): number {
   let n = Math.imul(ix, 374761393) + Math.imul(iy, 668265263) + Math.imul(seed, 1442695041);
@@ -173,48 +184,57 @@ function loadPhotographicPBRSet(
   const roughnessMap = finalizeTexture(roughCanvas, false, repeatX, repeatY);
 
   const loader = new THREE.TextureLoader();
-  const map = loader.load(url, (loadedTex) => {
-    loadedTex.wrapS = THREE.RepeatWrapping;
-    loadedTex.wrapT = THREE.RepeatWrapping;
-    loadedTex.repeat.set(repeatX, repeatY);
-    loadedTex.colorSpace = THREE.SRGBColorSpace;
-    loadedTex.anisotropy = 8;
-    loadedTex.needsUpdate = true;
+  let resolveTex!: () => void;
+  trackAssetPromise(new Promise<void>((res) => { resolveTex = res; }));
 
-    const img = loadedTex.image as HTMLImageElement | undefined;
-    if (!img) return;
+  const map = loader.load(
+    url,
+    (loadedTex) => {
+      loadedTex.wrapS = THREE.RepeatWrapping;
+      loadedTex.wrapT = THREE.RepeatWrapping;
+      loadedTex.repeat.set(repeatX, repeatY);
+      loadedTex.colorSpace = THREE.SRGBColorSpace;
+      loadedTex.anisotropy = 8;
+      loadedTex.needsUpdate = true;
 
-    const tmp = document.createElement('canvas');
-    tmp.width = S;
-    tmp.height = S;
-    const tCtx = tmp.getContext('2d')!;
-    tCtx.drawImage(img, 0, 0, S, S);
-    const pixels = tCtx.getImageData(0, 0, S, S).data;
+      const img = loadedTex.image as HTMLImageElement | undefined;
+      if (img) {
+        const tmp = document.createElement('canvas');
+        tmp.width = S;
+        tmp.height = S;
+        const tCtx = tmp.getContext('2d')!;
+        tCtx.drawImage(img, 0, 0, S, S);
+        const pixels = tCtx.getImageData(0, 0, S, S).data;
 
-    const heights = new Float32Array(S * S);
-    const rImg = rCtx.createImageData(S, S);
+        const heights = new Float32Array(S * S);
+        const rImg = rCtx.createImageData(S, S);
 
-    for (let i = 0; i < S * S; i++) {
-      const r = pixels[i * 4] / 255;
-      const g = pixels[i * 4 + 1] / 255;
-      const b = pixels[i * 4 + 2] / 255;
-      const lum = r * 0.299 + g * 0.587 + b * 0.114;
-      heights[i] = lum;
+        for (let i = 0; i < S * S; i++) {
+          const r = pixels[i * 4] / 255;
+          const g = pixels[i * 4 + 1] / 255;
+          const b = pixels[i * 4 + 2] / 255;
+          const lum = r * 0.299 + g * 0.587 + b * 0.114;
+          heights[i] = lum;
 
-      const t = opts.invertRoughness ? 1 - lum : lum;
-      const rv = Math.round((opts.roughMin + (opts.roughMax - opts.roughMin) * t) * 255);
-      rImg.data[i * 4] = rv;
-      rImg.data[i * 4 + 1] = rv;
-      rImg.data[i * 4 + 2] = rv;
-      rImg.data[i * 4 + 3] = 255;
-    }
-    rCtx.putImageData(rImg, 0, 0);
-    roughnessMap.needsUpdate = true;
+          const t = opts.invertRoughness ? 1 - lum : lum;
+          const rv = Math.round((opts.roughMin + (opts.roughMax - opts.roughMin) * t) * 255);
+          rImg.data[i * 4] = rv;
+          rImg.data[i * 4 + 1] = rv;
+          rImg.data[i * 4 + 2] = rv;
+          rImg.data[i * 4 + 3] = 255;
+        }
+        rCtx.putImageData(rImg, 0, 0);
+        roughnessMap.needsUpdate = true;
 
-    const builtNorm = heightFieldToNormalCanvas(heights, S, S, opts.normalStrength);
-    nCtx.drawImage(builtNorm, 0, 0);
-    normalMap.needsUpdate = true;
-  });
+        const builtNorm = heightFieldToNormalCanvas(heights, S, S, opts.normalStrength);
+        nCtx.drawImage(builtNorm, 0, 0);
+        normalMap.needsUpdate = true;
+      }
+      resolveTex();
+    },
+    undefined,
+    () => resolveTex(),
+  );
 
   map.wrapS = THREE.RepeatWrapping;
   map.wrapT = THREE.RepeatWrapping;
@@ -399,19 +419,38 @@ export function createCopperWireMaps(seed = 707): {
 export function createMapleLeafTextures(): LeafTexturePair {
   const loader = new THREE.TextureLoader();
 
-  const greenMap = loader.load('./textures/maple-leaf-green.webp', (tex) => {
-    tex.colorSpace = THREE.SRGBColorSpace;
-    tex.anisotropy = 8;
-    tex.needsUpdate = true;
-  });
+  let resolveGreen!: () => void;
+  let resolveAutumn!: () => void;
+  let resolveNorm!: () => void;
+  trackAssetPromise(new Promise<void>((res) => { resolveGreen = res; }));
+  trackAssetPromise(new Promise<void>((res) => { resolveAutumn = res; }));
+  trackAssetPromise(new Promise<void>((res) => { resolveNorm = res; }));
+
+  const greenMap = loader.load(
+    './textures/maple-leaf-green.webp',
+    (tex) => {
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.anisotropy = 8;
+      tex.needsUpdate = true;
+      resolveGreen();
+    },
+    undefined,
+    () => resolveGreen(),
+  );
   greenMap.colorSpace = THREE.SRGBColorSpace;
   greenMap.anisotropy = 8;
 
-  const autumnMap = loader.load('./textures/maple-leaf-autumn.webp', (tex) => {
-    tex.colorSpace = THREE.SRGBColorSpace;
-    tex.anisotropy = 8;
-    tex.needsUpdate = true;
-  });
+  const autumnMap = loader.load(
+    './textures/maple-leaf-autumn.webp',
+    (tex) => {
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.anisotropy = 8;
+      tex.needsUpdate = true;
+      resolveAutumn();
+    },
+    undefined,
+    () => resolveAutumn(),
+  );
   autumnMap.colorSpace = THREE.SRGBColorSpace;
   autumnMap.anisotropy = 8;
 
@@ -447,7 +486,9 @@ export function createMapleLeafTextures(): LeafTexturePair {
     const built = heightFieldToNormalCanvas(heights, S, S, 2.2);
     nCtx.drawImage(built, 0, 0);
     normalMap.needsUpdate = true;
+    resolveNorm();
   };
+  img.onerror = () => resolveNorm();
   img.src = './textures/maple-leaf-green.webp';
 
   return { greenMap, autumnMap, normalMap };

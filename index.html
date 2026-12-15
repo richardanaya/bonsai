@@ -12,6 +12,11 @@
     />
   </head>
   <body>
+    <!-- Black Loading Screen with Minimal Spinner until all PBR textures & scene are ready -->
+    <div id="loading-screen" class="loading-screen" aria-label="Loading Bonsai">
+      <div class="loading-spinner"></div>
+    </div>
+
     <div id="canvas-root"></div>
 
     <!-- Top-Left Minimalist Craft Status Header -->
@@ -22,18 +27,11 @@
       </div>
       <div class="meta-row">
         <span id="season-pill" class="season-pill season-spring">Late Spring</span>
-        <span id="date-label" class="meta-text">May 18 · 10:12</span>
-        <span class="meta-sep">·</span>
         <span id="age-label" class="meta-text">Year 5</span>
       </div>
       <div class="vital-row">
-        <div class="vital-item" title="Soil Moisture (water with the Watering tool)">
-          <span class="vital-label">Soil</span>
-          <div class="vital-bar"><div id="moisture-bar" class="vital-fill"></div></div>
-          <span id="moisture-val" class="vital-val">72%</span>
-        </div>
         <div class="vital-item" title="Wired branches & daily autosave">
-          <span class="vital-label">Wire</span>
+          <span class="vital-label">Copper Wire</span>
           <span id="wire-count-val" class="vital-val">2</span>
           <span class="meta-sep">·</span>
           <span id="save-indicator" class="save-dot" title="Saved to local storage">Saved</span>
@@ -95,10 +93,6 @@
           <span class="tool-key">5</span>
           <span class="tool-name">Trim Shears</span>
         </button>
-        <button class="tool-btn" data-tool="water" title="Water the Akadama soil & cushion moss (6)">
-          <span class="tool-key">6</span>
-          <span class="tool-name">Water</span>
-        </button>
       </div>
 
       <!-- Contextual Sub-bar (Wire Gauge Selector or Hint) -->
@@ -113,8 +107,15 @@
       </div>
     </nav>
 
-    <!-- Bottom-Right Time & Season Controls -->
+    <!-- Bottom-Right Calendar Clock, Time Speed & Season Controls -->
     <section class="hud-card hud-bottom-right" aria-label="Time and seasons">
+      <div class="clock-header">
+        <div class="clock-date">
+          <span id="month-jp" class="month-jp">七月</span>
+          <span id="date-en" class="date-en">July 17</span>
+        </div>
+        <span id="time-label" class="time-label">10:12</span>
+      </div>
       <div class="time-row">
         <button class="speed-btn" data-speed="0" title="Pause time">❚❚</button>
         <button class="speed-btn active" data-speed="1" title="Real time (1 second = 1 second)">1×</button>
