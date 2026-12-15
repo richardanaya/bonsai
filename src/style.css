@@ -31,7 +31,9 @@ body.mode-wire #canvas-root canvas { cursor: crosshair; }
 body.mode-unwire #canvas-root canvas { cursor: pointer; }
 body.mode-bend #canvas-root canvas { cursor: grab; }
 body.mode-bend.dragging #canvas-root canvas { cursor: grabbing; }
-body.mode-trim #canvas-root canvas { cursor: none; }
+body.mode-trim #canvas-root canvas {
+  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='3.2' fill='%23ffffff' fill-opacity='0.92' stroke='%23181614' stroke-width='1.2'/%3E%3C/svg%3E") 8 8, crosshair;
+}
 body.mode-water #canvas-root canvas { cursor: pointer; }
 
 /* Minimalist Japanese Craft Frosted Glass HUD */
