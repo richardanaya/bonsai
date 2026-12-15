@@ -713,7 +713,7 @@ export function createBonsaiTreeSystem(
 
   // --- SIGGRAPH Biophysical Dual-Sided Single-Leaf + 3D Crimson Petiole System ---
   const leafTex = createMapleLeafTextures();
-  const maxLeafInstances = 3200;
+  const maxLeafInstances = 4800;
   const leafGeo = createSculptedPalmateLeafGeometry();
 
   // Per-instance biophysical & aeroelastic attributes packed cleanly into 3 slots (total 12/16 WebGL2 MAX_VERTEX_ATTRIBS!)
@@ -1099,6 +1099,11 @@ export function createBonsaiTreeSystem(
   });
   let highlightMesh: THREE.Mesh | null = null;
   let lastLeafFallCheck = 0;
+  // Framerate- and speed-independent biological growth accumulators
+  let accumLenDelta = 0;
+  let accumRadDelta = 0;
+  let accumSproutDays = 0;
+  let sproutTickCounter = 0;
 
   function getNodeById(id: number): TreeNodeData | undefined {
     return nodeMap.get(id);
@@ -1554,6 +1559,8 @@ export function createBonsaiTreeSystem(
 
   /** Rebuilds complete 3D wood skeleton, cut scars, paired ruby winter buds, hit proxies, and opposite-decussate 3D leaves */
   function rebuildGeometry(state: BonsaiSaveState, seasonInfo: SeasonInfo) {
+    accumLenDelta = 0;
+    accumRadDelta = 0;
     computeTransforms(state);
 
     clearGroup(woodGroup);
@@ -1784,7 +1791,15 @@ export function createBonsaiTreeSystem(
     }
     const crownCenter = new THREE.Vector3(0, soilCenterY + (maxY - soilCenterY) * 0.54, 0);
 
-    for (const node of state.nodes) {
+    // Sort leaf-bearing shoots outer-terminal-first so dense mature canopies always prioritize fresh outer twigs
+    const leafCandidateNodes = [...state.nodes].sort((a, b) => {
+      const aTerm = (childrenMap.get(a.id) ?? []).filter((k) => !k.isRoot).length === 0 ? 0 : 1;
+      const bTerm = (childrenMap.get(b.id) ?? []).filter((k) => !k.isRoot).length === 0 ? 0 : 1;
+      if (aTerm !== bTerm) return aTerm - bTerm;
+      return b.order - a.order;
+    });
+
+    for (const node of leafCandidateNodes) {
       if (node.isRoot) continue;
       const tf = transforms.get(node.id);
       if (!tf) continue;
@@ -1793,17 +1808,18 @@ export function createBonsaiTreeSystem(
       const kids = (childrenMap.get(node.id) ?? []).filter((k) => !k.isRoot);
       const isTerminal = kids.length === 0;
 
-      // Authentic Acer palmatum foliage distribution: outer shoots & short-shoot nodes bear opposite leaf pairs!
+      // Authentic Acer palmatum foliage distribution: outer shoots & slender sub-terminal twigs bear opposite leaf pairs!
       if (node.order === 0) continue;
       if (node.pruned) continue;
-      if (node.radius > 0.0054) continue;
-      if (!isTerminal && (node.order < 2 || node.radius > 0.0042)) continue;
+      if (node.radius > 0.0056) continue;
+      if (!isTerminal && (node.order < 2 || node.radius > 0.0040)) continue;
 
-      // Number of opposite-decussate nodes along this shoot (each node bears 2 opposite leaves + subtle axillary spur leaves on mature pads!)
+      // Number of opposite-decussate nodes along this shoot (adapts gracefully as mature tree ramifies)
       const segLen = Math.max(0.014, node.length);
+      const denseCanopy = state.nodes.length > 220;
       const nodePairs = isTerminal
-        ? Math.max(3, Math.min(5, Math.round(segLen / 0.0095) + 1))
-        : Math.max(1, Math.min(3, Math.round(segLen / 0.014)));
+        ? Math.max(2, Math.min(denseCanopy ? 4 : 5, Math.round(segLen / (denseCanopy ? 0.0125 : 0.0098)) + 1))
+        : Math.max(1, Math.min(denseCanopy ? 2 : 3, Math.round(segLen / 0.016)));
 
       // Deterministic initial phyllotaxis roll around twig axis; rotates 90 deg (PI/2) at each successive node!
       let decussatePhase = rand() * Math.PI;
@@ -2089,7 +2105,7 @@ export function createBonsaiTreeSystem(
     const waterFactor = 0.35 + Math.min(1, state.soilMoisture * 1.25) * 0.65;
     const effectiveGrowthDays = deltaDays * seasonVigor * waterFactor;
 
-    const maxNodes = 320;
+    const maxNodes = 520;
     const childCounts = new Map<number, number>();
     for (const n of state.nodes) {
       if (n.parentId !== null && !n.isRoot) {
@@ -2099,8 +2115,18 @@ export function createBonsaiTreeSystem(
 
     const newNodes: TreeNodeData[] = [];
 
-    // Always refresh live 3D transforms during active growth so multi-step fast-forward uses exact current coordinates!
-    if (effectiveGrowthDays > 0 || transforms.size !== state.nodes.length) {
+    // Accumulate biological growth days for fixed 0.5-day bud-break & collision ticks
+    // (100% framerate- and slider-speed-independent, zero wasted CPU at 1x real time!)
+    accumSproutDays += isGrowingSeason ? effectiveGrowthDays : 0;
+    const runSproutTick = accumSproutDays >= 0.45;
+    const sproutTickDays = runSproutTick ? Math.min(3.5, accumSproutDays) : 0;
+    if (runSproutTick) {
+      accumSproutDays = Math.max(0, accumSproutDays - sproutTickDays);
+      sproutTickCounter += 1;
+    }
+
+    // Only recompute live 3D transforms & collision capsules when running a sprout tick or missing transforms
+    if (runSproutTick || transforms.size !== state.nodes.length) {
       computeTransforms(state);
     }
 
@@ -2112,17 +2138,19 @@ export function createBonsaiTreeSystem(
       radius: number;
     }
     const capsules: SegCapsule[] = [];
-    for (const n of state.nodes) {
-      if (n.isRoot) continue;
-      const tf = transforms.get(n.id);
-      if (!tf) continue;
-      capsules.push({
-        id: n.id,
-        parentId: n.parentId,
-        start: tf.startPos.clone(),
-        end: tf.endPos.clone(),
-        radius: n.radius,
-      });
+    if (runSproutTick) {
+      for (const n of state.nodes) {
+        if (n.isRoot) continue;
+        const tf = transforms.get(n.id);
+        if (!tf) continue;
+        capsules.push({
+          id: n.id,
+          parentId: n.parentId,
+          start: tf.startPos.clone(),
+          end: tf.endPos.clone(),
+          radius: n.radius,
+        });
+      }
     }
 
     const upVec = new THREE.Vector3(0, 1, 0);
@@ -2136,8 +2164,18 @@ export function createBonsaiTreeSystem(
       grandParentId: number | null,
       minGap: number,
     ): { clear: boolean; minMargin: number } {
+      // Keep branches cleanly above pot soil, inside comfortable camera height, and in front of the house siding wall!
       if (segEnd.y < soilCenterY + 0.024) {
         return { clear: false, minMargin: segEnd.y - (soilCenterY + 0.024) };
+      }
+      if (segEnd.z < -0.40) {
+        return { clear: false, minMargin: segEnd.z - -0.40 };
+      }
+      if (segEnd.y > soilCenterY + 0.46) {
+        return { clear: false, minMargin: soilCenterY + 0.46 - segEnd.y };
+      }
+      if (Math.hypot(segEnd.x, segEnd.z) > 0.30) {
+        return { clear: false, minMargin: 0.30 - Math.hypot(segEnd.x, segEnd.z) };
       }
 
       const checkStart = segStart.clone().lerp(segEnd, 0.24);
@@ -2163,6 +2201,9 @@ export function createBonsaiTreeSystem(
       return { clear: minMargin >= 0, minMargin };
     }
 
+    // Track whether we are in the vigorous annual Spring shoot flush window
+    const isSpringFlush = seasonInfo.season === 'spring' && seasonInfo.seasonProgress > 0.06;
+
     for (const node of state.nodes) {
       node.ageDays += deltaDays;
       if (node.pruned) {
@@ -2171,7 +2212,7 @@ export function createBonsaiTreeSystem(
 
       if (node.isRoot) {
         if (effectiveGrowthDays > 0) {
-          node.radius = Math.min(0.015, node.radius + effectiveGrowthDays * 0.0000045);
+          node.radius = Math.min(0.017, node.radius + effectiveGrowthDays * 0.0000048);
         }
         continue;
       }
@@ -2199,118 +2240,173 @@ export function createBonsaiTreeSystem(
         }
       }
 
-      // 2. Collision-Aware Shoot Elongation
-      if (isGrowingSeason && !node.pruned && node.length < node.targetLength) {
-        const prevLen = node.length;
-        const proposedLen = Math.min(node.targetLength, node.length + effectiveGrowthDays * 0.00058);
-        const tf = transforms.get(node.id);
-        let allowGrow = true;
+      const kids = childCounts.get(node.id) ?? 0;
+      const isTerminalShoot = kids === 0 && !node.pruned;
 
-        if (tf && node.order >= 1) {
-          const dir = upVec.clone().applyQuaternion(tf.worldQuat).normalize();
-          const proposedEnd = tf.startPos.clone().addScaledVector(dir, proposedLen);
-          const parentNode = node.parentId !== null ? nodeMap.get(node.parentId) : undefined;
-          const res = checkSegmentClearance(
-            tf.startPos,
-            proposedEnd,
-            node.radius,
-            node.id,
-            node.parentId,
-            parentNode?.parentId ?? null,
-            0.009,
-          );
-          if (!res.clear) {
-            allowGrow = false;
-            node.targetLength = node.length;
+      // 2. Continuous Seasonal Shoot & Sapling Trunk Elongation:
+      //    - Young sapling trunk segments gently rise over years 1–4 (from 16cm sapling -> 26–30cm mature trunk)
+      //    - Unpruned terminal shoots receive fresh Spring elongation flushes every year so the bonsai keeps growing
+      //      into longer sweeping runners until you prune them back with the Hasami shears!
+      if (isGrowingSeason && !node.pruned) {
+        const tf = transforms.get(node.id);
+        const curHeight = tf ? tf.endPos.y - soilCenterY : 0.15;
+        const curSpread = tf ? Math.hypot(tf.endPos.x, tf.endPos.z) : 0.05;
+        // Natural pot-bound equilibrium vigor gently tapers as bonsai reaches stately 45cm chuhin proportions
+        const potEquilibrium =
+          Math.max(0.12, 1.0 - smoothstep(0.28, 0.46, curHeight) * 0.72) *
+          Math.max(0.15, 1.0 - smoothstep(0.18, 0.30, curSpread) * 0.70);
+
+        if (node.order === 0 && node.ageDays < 1800) {
+          const maxTrunkSegLen = 0.074;
+          if (node.targetLength < maxTrunkSegLen) {
+            node.targetLength = Math.min(
+              maxTrunkSegLen,
+              node.targetLength + effectiveGrowthDays * 0.000045 * potEquilibrium,
+            );
+          }
+        } else if (isTerminalShoot) {
+          const maxShootLen =
+            node.order === 1
+              ? 0.105
+              : node.order === 2
+                ? 0.082
+                : node.order === 3
+                  ? 0.068
+                  : node.order === 4
+                    ? 0.058
+                    : 0.052;
+          // Annual Spring flush pushes unpruned tips continuously outward/upward!
+          const flushRate = isSpringFlush ? 0.00042 : 0.00018;
+          if (node.targetLength < maxShootLen) {
+            node.targetLength = Math.min(
+              maxShootLen,
+              node.targetLength + effectiveGrowthDays * flushRate * potEquilibrium,
+            );
           }
         }
 
-        if (allowGrow) {
-          node.length = proposedLen;
-          if (Math.abs(node.length - prevLen) > 0.0004) {
-            geometryDirty = true;
-            const cap = capsules.find((c) => c.id === node.id);
-            if (cap && tf) {
-              const dir = upVec.clone().applyQuaternion(tf.worldQuat).normalize();
-              cap.end.copy(tf.startPos).addScaledVector(dir, node.length);
+        if (node.length < node.targetLength) {
+          const prevLen = node.length;
+          const extendSpeed = node.order === 0 ? 0.00018 : 0.00068;
+          const proposedLen = Math.min(node.targetLength, node.length + effectiveGrowthDays * extendSpeed);
+          let allowGrow = true;
+
+          if (runSproutTick && tf && node.order >= 1) {
+            const dir = upVec.clone().applyQuaternion(tf.worldQuat).normalize();
+            const proposedEnd = tf.startPos.clone().addScaledVector(dir, proposedLen);
+            const parentNode = node.parentId !== null ? nodeMap.get(node.parentId) : undefined;
+            const res = checkSegmentClearance(
+              tf.startPos,
+              proposedEnd,
+              node.radius,
+              node.id,
+              node.parentId,
+              parentNode?.parentId ?? null,
+              0.008,
+            );
+            if (!res.clear) {
+              allowGrow = false;
+            }
+          }
+
+          if (allowGrow) {
+            node.length = proposedLen;
+            const dLen = Math.abs(node.length - prevLen);
+            if (dLen > 0) {
+              accumLenDelta += dLen;
+              if (runSproutTick) {
+                const cap = capsules.find((c) => c.id === node.id);
+                if (cap && tf) {
+                  const dir = upVec.clone().applyQuaternion(tf.worldQuat).normalize();
+                  cap.end.copy(tf.startPos).addScaledVector(dir, node.length);
+                }
+              }
             }
           }
         }
       }
 
-      // 3. Opposite-Decussate & Plagiotropic Cloud-Pad Ramification (builds fine kogieda twig filigree over years!)
+      // 3. Continuous Multi-Year Opposite-Decussate Ramification (up to order 6, 520 nodes!)
+      //    Every growing season, unpruned shoots keep forking into finer kogieda twigs & rising crown tiers!
       if (
+        runSproutTick &&
         isGrowingSeason &&
         state.nodes.length + newNodes.length < maxNodes &&
-        node.order <= 4
+        node.order <= 5
       ) {
-        const kids = childCounts.get(node.id) ?? 0;
         const isUpperTrunk = node.order === 0 && node.parentId !== null;
         const canTerminalFork =
-          node.order >= 1 && !node.pruned && kids === 0 && node.length >= node.targetLength * 0.86 && node.ageDays > 28;
+          node.order >= 1 &&
+          !node.pruned &&
+          kids === 0 &&
+          node.length >= Math.min(node.targetLength * 0.82, 0.022) &&
+          node.ageDays > 26;
         const canLateralRamify =
-          node.order >= 1 && node.order <= 2 && kids > 0 && kids < 4 && node.ageDays > 95;
-        const canBackBud = node.order >= 1 && node.budPotential > 0.68 && kids < 4;
-        const canSprout =
-          (isUpperTrunk && kids < 2 && node.ageDays > 130) ||
-          canTerminalFork ||
-          canLateralRamify ||
-          canBackBud;
+          node.order >= 1 && node.order <= 3 && kids > 0 && kids < 4 && node.ageDays > 85;
+        const canBackBud = node.order >= 1 && node.budPotential > 0.65 && kids < 4;
+        const canTrunkTier = isUpperTrunk && kids < 3 && node.ageDays > 130;
+        const canSprout = canTrunkTier || canTerminalFork || canLateralRamify || canBackBud;
 
         if (canSprout) {
-          const baseRate = isUpperTrunk
+          const springBoost = isSpringFlush ? 1.35 : 0.85;
+          const baseRate = canTrunkTier
             ? 0.011
             : canBackBud
-              ? 0.055
+              ? 0.058
               : canTerminalFork
-                ? 0.032
-                : 0.014;
-          const sproutChance = baseRate * effectiveGrowthDays;
-          const rand = seededRandom(Math.floor(state.totalSimDays * 17) + node.seed + kids * 31);
+                ? 0.030
+                : 0.012;
+          const sproutChance = baseRate * springBoost * sproutTickDays;
+          const rand = seededRandom(sproutTickCounter * 97 + node.seed + kids * 31);
           const hostTf = transforms.get(node.id);
           if (hostTf && rand() < sproutChance) {
             const pairCount =
-              canTerminalFork && state.nodes.length + newNodes.length + 2 <= maxNodes ? 2 : 1;
+              canTerminalFork && node.order <= 4 && state.nodes.length + newNodes.length + 2 <= maxNodes ? 2 : 1;
             let spawnedHere = 0;
 
             for (let p = 0; p < pairCount; p++) {
-              const attachT = isUpperTrunk
-                ? 0.44 + rand() * 0.46
+              const attachT = canTrunkTier
+                ? 0.42 + rand() * 0.50
                 : canLateralRamify
-                  ? 0.36 + rand() * 0.46
+                  ? 0.34 + rand() * 0.48
                   : node.pruned
-                    ? 0.76 + rand() * 0.16
+                    ? 0.74 + rand() * 0.18
                     : 0.95;
               const candStart = samplePolyline(hostTf.curvePoints, attachT);
-              const orderShorten = node.order >= 3 ? 0.74 : node.order === 2 ? 0.82 : 0.88;
-              const minTwigLen = node.order >= 3 ? 0.018 : node.order === 2 ? 0.025 : 0.034;
-              const newLen = isUpperTrunk
-                ? 0.050 + rand() * 0.020
-                : Math.max(minTwigLen, node.length * (orderShorten + rand() * 0.16));
-              const newRad = Math.max(0.00072, node.radius * (isUpperTrunk ? 0.48 : 0.60));
+              const orderShorten = node.order >= 4 ? 0.80 : node.order === 3 ? 0.78 : node.order === 2 ? 0.84 : 0.88;
+              const minTwigLen = node.order >= 4 ? 0.018 : node.order === 3 ? 0.022 : node.order === 2 ? 0.028 : 0.036;
+              const newLen = canTrunkTier
+                ? 0.052 + rand() * 0.020
+                : Math.max(minTwigLen, Math.min(0.058, node.length * (orderShorten + rand() * 0.16)));
+              const newRad = Math.max(0.00068, node.radius * (canTrunkTier ? 0.48 : 0.62));
+
+              // Uppermost crown shoots retain subtle upward phototropic rise so the mature tree builds height naturally!
+              const isCrownApex = candStart.y > soilCenterY + 0.14 && Math.hypot(candStart.x, candStart.z) < 0.09;
 
               let bestQuat: QuatTuple | null = null;
               let bestScore = -999;
               let bestEnd: THREE.Vector3 | null = null;
 
               for (let attempt = 0; attempt < 7; attempt++) {
-                const side = isUpperTrunk || canLateralRamify
+                const side = canTrunkTier || canLateralRamify
                   ? ((state.nextNodeId + attempt + kids) % 2 === 0 ? 1 : -1)
                   : p === 0
                     ? 1
                     : -1;
                 const yawSpread = attempt * 0.44 * (attempt % 2 === 0 ? 1 : -1);
                 const yaw =
-                  (isUpperTrunk
+                  (canTrunkTier
                     ? side * (0.4 + rand() * 0.9)
                     : canLateralRamify
                       ? side * (0.62 + rand() * 0.42)
-                      : side * (0.38 + rand() * 0.26)) + yawSpread;
+                      : side * (0.36 + rand() * 0.28)) + yawSpread;
                 const pitch =
-                  (isUpperTrunk ? 0.14 + rand() * 0.24 : 0.06 + rand() * 0.20) + (attempt >= 3 ? -0.16 : 0);
-                const roll = isUpperTrunk
-                  ? side * (0.88 + rand() * 0.32)
-                  : side * (0.28 + rand() * 0.22);
+                  (canTrunkTier ? 0.14 + rand() * 0.24 : 0.06 + rand() * 0.20) + (attempt >= 3 ? -0.16 : 0);
+                const roll = canTrunkTier
+                  ? side * (0.86 + rand() * 0.34)
+                  : isCrownApex
+                    ? side * (0.18 + rand() * 0.18)
+                    : side * (0.28 + rand() * 0.22);
 
                 const qTuple = eulerToQuatTuple(pitch, yaw, roll);
                 const candWorldQ = hostTf.worldQuat.clone().multiply(toQuat(qTuple)).normalize();
@@ -2318,8 +2414,9 @@ export function createBonsaiTreeSystem(
                 const candEnd = candStart.clone().addScaledVector(candDir, newLen);
 
                 const radialGain = Math.hypot(candEnd.x, candEnd.z) - Math.hypot(candStart.x, candStart.z);
-                const horizPadHarmony = 1.0 - Math.abs(candDir.y - 0.26);
-                const padBonus = radialGain * 0.48 + horizPadHarmony * 0.026;
+                const targetYDir = isCrownApex ? 0.56 : 0.26;
+                const horizPadHarmony = 1.0 - Math.abs(candDir.y - targetYDir);
+                const padBonus = radialGain * 0.46 + horizPadHarmony * 0.028;
 
                 const check = checkSegmentClearance(
                   candStart,
@@ -2328,7 +2425,7 @@ export function createBonsaiTreeSystem(
                   -1,
                   node.id,
                   node.parentId,
-                  0.0085,
+                  0.0075,
                 );
                 if (check.clear && check.minMargin + padBonus > bestScore) {
                   bestScore = check.minMargin + padBonus;
@@ -2346,15 +2443,15 @@ export function createBonsaiTreeSystem(
                   baseQuat: bestQuat,
                   wireBendQuat: { ...IDENTITY_QUAT },
                   woodSet: 1,
-                  length: newLen * 0.30,
+                  length: newLen * 0.28,
                   targetLength: newLen,
                   radius: newRad,
                   order: node.order + 1,
                   ageDays: 0,
-                  vigor: 0.9,
+                  vigor: 0.92,
                   pruned: false,
                   cutAgeDays: 999,
-                  budPotential: 0.44,
+                  budPotential: 0.46,
                   wire: null,
                   wireBite: 0,
                   seed: state.seed + id * 173,
@@ -2385,8 +2482,8 @@ export function createBonsaiTreeSystem(
       geometryDirty = true;
     }
 
-    // 4. Leonardo da Vinci pipe-model radial thickening (balanced taper from graceful nebari trunk to fine coral twigs!)
-    if (effectiveGrowthDays > 0.02) {
+    // 4. Leonardo da Vinci pipe-model radial thickening (continuous at ALL slider speeds, zero per-frame threshold cliff!)
+    if (effectiveGrowthDays > 0) {
       const cambiumGain = effectiveGrowthDays * 0.0000058;
       const byOrder = [...state.nodes].filter((n) => !n.isRoot).sort((a, b) => b.order - a.order);
       const localKids = new Map<number, TreeNodeData[]>();
@@ -2418,10 +2515,13 @@ export function createBonsaiTreeSystem(
             Math.max(grown, n.radius + (pipeTarget - n.radius) * Math.min(1, effectiveGrowthDays * 0.025)),
           );
         }
-        if (Math.abs(n.radius - oldR) > 0.00018) {
-          geometryDirty = true;
-        }
+        accumRadDelta += Math.abs(n.radius - oldR);
       }
+    }
+
+    // Trigger smooth 3D mesh rebuild once cumulative shoot elongation or radial thickening becomes visually perceptible
+    if (accumLenDelta >= 0.0008 || accumRadDelta >= 0.00025) {
+      geometryDirty = true;
     }
 
     return geometryDirty;
