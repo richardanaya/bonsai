@@ -29,6 +29,7 @@ export interface FallingClipping {
   life: number;
   maxLife: number;
   settled: boolean;
+  fadeTime: number;
 }
 
 export interface BonsaiTreeSystem {
@@ -1442,28 +1443,38 @@ export function createBonsaiTreeSystem(
       }
     }
 
-    // Animate any pruned branch clippings tumbling realistically onto the cedar wood table
+    // Animate any pruned branch clippings tumbling down and cleanly vanishing as soon as they hit the soil or cedar table
     for (let i = clippings.length - 1; i >= 0; i--) {
       const c = clippings[i];
       c.life += dt;
       if (!c.settled) {
-        c.vel.y -= 2.8 * dt;
+        c.vel.y -= 3.2 * dt;
         c.mesh.position.addScaledVector(c.vel, dt);
         c.mesh.rotation.x += c.angVel.x * dt;
         c.mesh.rotation.y += c.angVel.y * dt;
         c.mesh.rotation.z += c.angVel.z * dt;
-        if (c.mesh.position.y <= tableTopY + 0.012) {
-          c.mesh.position.y = tableTopY + 0.012;
-          c.vel.multiplyScalar(0.25);
-          c.angVel.multiplyScalar(0.2);
-          if (Math.abs(c.vel.y) < 0.06) c.settled = true;
+
+        // Check contact with pot soil surface OR outdoor cedar wood table
+        const px = c.mesh.position.x;
+        const pz = c.mesh.position.z;
+        const insidePot = (px / 0.165) * (px / 0.165) + (pz / 0.125) * (pz / 0.125) <= 1.0;
+        const groundY = insidePot ? soilCenterY + 0.006 : tableTopY + 0.006;
+
+        if (c.mesh.position.y <= groundY) {
+          c.mesh.position.y = groundY;
+          c.settled = true;
         }
+      } else {
+        c.fadeTime += dt;
+        const fadeDur = 0.22;
+        const s = Math.max(0, 1 - c.fadeTime / fadeDur);
+        c.mesh.scale.setScalar(Math.max(0.0001, s));
       }
-      if (c.life > c.maxLife - 2.0) {
-        const s = Math.max(0.001, (c.maxLife - c.life) / 2.0);
-        c.mesh.scale.setScalar(s);
-      }
-      if (c.life >= c.maxLife) {
+
+      if ((c.settled && c.fadeTime >= 0.22) || c.life >= c.maxLife) {
+        c.mesh.traverse((obj) => {
+          if (obj instanceof THREE.Mesh) obj.geometry.dispose();
+        });
         clippingGroup.remove(c.mesh);
         clippings.splice(i, 1);
       }
@@ -1852,11 +1863,12 @@ export function createBonsaiTreeSystem(
 
       clippings.push({
         mesh: clipGroup,
-        vel: new THREE.Vector3((Math.random() - 0.5) * 0.14, 0.08, (Math.random() - 0.5) * 0.14 + 0.05),
+        vel: new THREE.Vector3((Math.random() - 0.5) * 0.14, 0.06, (Math.random() - 0.5) * 0.14 + 0.04),
         angVel: new THREE.Vector3((Math.random() - 0.5) * 7, (Math.random() - 0.5) * 7, (Math.random() - 0.5) * 7),
         life: 0,
-        maxLife: 7.5,
+        maxLife: 2.0,
         settled: false,
+        fadeTime: 0,
       });
     }
 
