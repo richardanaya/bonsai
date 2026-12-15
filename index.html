@@ -43,16 +43,13 @@
       </div>
     </aside>
 
-    <!-- Quiet Confirm Dialog (only shown when snipping the very base root to plant a new bonsai) -->
+    <!-- Quiet Confirm Dialog when clicking the very base root with the scissors -->
     <div id="restart-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="restart-title">
       <div class="modal-card">
-        <h2 id="restart-title" class="modal-title">Start a New Bonsai?</h2>
-        <p class="modal-text">
-          Cutting the main trunk at the base root will remove this tree and plant a fresh Japanese Maple in its place.
-        </p>
+        <h2 id="restart-title" class="modal-title">Do you want to restart your bonsai?</h2>
         <div class="modal-actions">
-          <button id="btn-restart-cancel" class="modal-btn">Keep Tree</button>
-          <button id="btn-restart-confirm" class="modal-btn danger">Cut &amp; Replant</button>
+          <button id="btn-restart-cancel" class="modal-btn">No</button>
+          <button id="btn-restart-confirm" class="modal-btn danger">Yes</button>
         </div>
       </div>
     </div>

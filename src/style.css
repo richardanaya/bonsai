@@ -198,10 +198,10 @@ body.hover-prop #canvas-root canvas { cursor: pointer !important; }
 
 .modal-title {
   font-family: 'Cormorant Garamond', Georgia, serif;
-  font-size: 22px;
+  font-size: 21px;
   font-weight: 600;
   color: #fbf7f0;
-  margin-bottom: 8px;
+  margin-bottom: 16px;
 }
 
 .modal-text {

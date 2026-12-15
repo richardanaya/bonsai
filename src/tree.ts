@@ -1074,17 +1074,28 @@ export function createBonsaiTreeSystem(
 
       // Raycast hit cylinder (slightly thicker on fine twigs so clicking shears/wire feels effortless!)
       if (!node.isRoot) {
-        const hitR = Math.max(0.0075, tf.baseRadius * 1.65);
+        const hitR = node.parentId === null
+          ? Math.max(0.024, tf.baseRadius * 1.9)
+          : Math.max(0.0075, tf.baseRadius * 1.65);
         const segVec = tf.endPos.clone().sub(tf.startPos);
         const segLen = Math.max(0.008, segVec.length());
-        const hGeo = new THREE.CylinderGeometry(hitR * 0.85, hitR, segLen, 7, 1);
+        const hGeo = new THREE.CylinderGeometry(hitR * 0.85, hitR * (node.parentId === null ? 1.35 : 1.0), segLen, 7, 1);
         hGeo.translate(0, segLen / 2, 0);
         const hitMesh = new THREE.Mesh(hGeo, hitMat);
         hitMesh.position.copy(tf.startPos);
         hitMesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), segVec.normalize());
-        hitMesh.userData = { nodeId: node.id };
+        hitMesh.userData = { nodeId: node.id, isBaseRoot: node.parentId === null };
         hitGroup.add(hitMesh);
         hitMeshes.set(node.id, hitMesh);
+
+        // Extra wide nebari collar hit disc at the very base root so clicking anywhere on the root flare catches cleanly!
+        if (node.parentId === null) {
+          const collarGeo = new THREE.CylinderGeometry(0.036, 0.044, 0.024, 12, 1);
+          const collarMesh = new THREE.Mesh(collarGeo, hitMat);
+          collarMesh.position.set(tf.startPos.x, tf.startPos.y + 0.012, tf.startPos.z);
+          collarMesh.userData = { nodeId: node.id, isBaseRoot: true };
+          hitGroup.add(collarMesh);
+        }
       }
 
       // Pale sapwood pruning cut scar (weathers gradually into gray callus over 65 sim days)
