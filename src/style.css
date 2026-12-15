@@ -68,23 +68,29 @@ body.hover-wired #canvas-root canvas { cursor: grab; }
 body.dragging #canvas-root canvas { cursor: grabbing !important; }
 body.hover-prop #canvas-root canvas { cursor: pointer !important; }
 
-/* Single Whisper-Quiet Bottom-Right Date & Speed Slider Card */
+/* Pure Floating Wabi-Sabi Date & Hairline Time Slider (Sumi-ink by day, warm ivory at dusk) */
 .time-card {
   position: fixed;
-  right: 20px;
-  bottom: 20px;
+  right: 32px;
+  bottom: 24px;
   z-index: 20;
-  width: 224px;
-  padding: 11px 14px 12px;
-  background: rgba(18, 16, 14, 0.56);
-  backdrop-filter: blur(14px) saturate(1.2);
-  -webkit-backdrop-filter: blur(14px) saturate(1.2);
-  border: 1px solid rgba(255, 245, 232, 0.14);
-  border-radius: 13px;
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.26);
+  width: 218px;
+  padding: 0;
+  background: none;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
   display: flex;
   flex-direction: column;
-  gap: 9px;
+  gap: 8px;
+  color: rgba(28, 22, 17, 0.88);
+  text-shadow: 0 1px 12px rgba(255, 250, 242, 0.65);
+  transition: color 0.5s ease;
+}
+
+body.is-night .time-card {
+  color: rgba(250, 244, 234, 0.92);
+  text-shadow: 0 1px 10px rgba(8, 7, 6, 0.82);
 }
 
 .clock-header {
@@ -97,81 +103,98 @@ body.hover-prop #canvas-root canvas { cursor: pointer !important; }
 .clock-date {
   display: flex;
   align-items: baseline;
-  gap: 7px;
+  gap: 9px;
 }
 
 .month-jp {
-  font-family: 'Cormorant Garamond', 'Hiragino Mincho ProN', 'Yu Mincho', serif;
+  font-family: 'Shippori Mincho', 'Hiragino Mincho ProN', 'Yu Mincho', serif;
   font-size: 16.5px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  color: #f3c49d;
+  font-weight: 500;
+  letter-spacing: 0.08em;
   line-height: 1;
 }
 
 .date-en {
-  font-size: 12.5px;
+  font-family: 'Cormorant Garamond', Georgia, serif;
+  font-size: 16.5px;
   font-weight: 500;
-  color: #f7f2e9;
-  letter-spacing: 0.01em;
+  letter-spacing: 0.05em;
+  line-height: 1;
 }
 
 .time-label {
-  font-size: 12px;
+  font-family: 'Cormorant Garamond', Georgia, serif;
+  font-size: 15px;
+  font-weight: 400;
+  letter-spacing: 0.08em;
   font-variant-numeric: tabular-nums;
-  color: rgba(244, 239, 230, 0.68);
+  opacity: 0.78;
 }
 
 .slider-row {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
 }
 
 .speed-slider {
   -webkit-appearance: none;
   appearance: none;
   flex: 1;
-  height: 3px;
-  border-radius: 999px;
-  background: rgba(255, 245, 232, 0.22);
+  height: 1px;
+  border-radius: 0;
+  background: rgba(28, 22, 17, 0.45);
   outline: none;
   cursor: pointer;
+}
+
+body.is-night .speed-slider {
+  background: rgba(250, 244, 234, 0.48);
 }
 
 .speed-slider::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
-  width: 13px;
-  height: 13px;
-  border-radius: 50%;
-  background: #f5eee4;
-  border: 1.5px solid rgba(224, 126, 72, 0.85);
-  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.45);
+  width: 2px;
+  height: 12px;
+  border-radius: 0.5px;
+  background: rgba(28, 22, 17, 0.9);
+  border: none;
   cursor: pointer;
-  transition: transform 0.12s ease;
+  transition: height 0.14s ease, background 0.14s ease;
+}
+
+body.is-night .speed-slider::-webkit-slider-thumb {
+  background: rgba(252, 246, 236, 0.94);
 }
 
 .speed-slider::-webkit-slider-thumb:hover {
-  transform: scale(1.16);
+  height: 15px;
+  background: #9e4b22;
 }
 
 .speed-slider::-moz-range-thumb {
-  width: 13px;
-  height: 13px;
-  border-radius: 50%;
-  background: #f5eee4;
-  border: 1.5px solid rgba(224, 126, 72, 0.85);
-  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.45);
+  width: 2px;
+  height: 12px;
+  border-radius: 0.5px;
+  background: rgba(28, 22, 17, 0.9);
+  border: none;
   cursor: pointer;
 }
 
+body.is-night .speed-slider::-moz-range-thumb {
+  background: rgba(252, 246, 236, 0.94);
+}
+
 .speed-label {
-  min-width: 38px;
+  min-width: 34px;
   text-align: right;
-  font-size: 11px;
+  font-family: 'Cormorant Garamond', Georgia, serif;
+  font-size: 14px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
   font-variant-numeric: tabular-nums;
-  color: rgba(244, 239, 230, 0.78);
+  opacity: 0.82;
 }
 
 /* Quiet Base-Root Restart Confirmation Dialog */

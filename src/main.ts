@@ -184,6 +184,8 @@ function updateClockUI() {
   elDateEn.textContent = `${seasonInfo.monthName} ${seasonInfo.dayOfMonth}`;
   elTimeLabel.textContent = timeStr;
   elSpeedLabel.textContent = formatSpeed(state.timeSpeed);
+  const h = ((state.hourOfDay % 24) + 24) % 24;
+  document.body.classList.toggle('is-night', h < 5.8 || h > 19.6);
 }
 
 elSpeedSlider.value = String(speedToSlider(state.timeSpeed));

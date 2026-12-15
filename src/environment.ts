@@ -353,11 +353,16 @@ export function createOutdoorEnvironment(scene: THREE.Scene): OutdoorEnvironment
   wallGroup.position.set(0, 0, wallZ);
   group.add(wallGroup);
 
-  const wallWidth = 5.4;
+  const wallWidth = 12.0;
   const boardReveal = 0.145; // Classic 5.75-inch exterior lap siding reveal
   const boardHeight = 0.168;
   const boardThick = 0.018;
-  const boardCount = 19;
+  const boardCount = 22;
+
+  // Adjust repeat so siding wood-grain scale matches wider continuous wall cleanly
+  sidingTex.map.repeat.set(4.5, 1);
+  sidingTex.normalMap.repeat.set(4.5, 1);
+  sidingTex.roughnessMap.repeat.set(4.5, 1);
 
   // Wedge-profile clapboard board (thicker at bottom drip edge, tilted slightly outward for crisp shadow lines!)
   const boardGeo = new THREE.BoxGeometry(wallWidth, boardHeight, boardThick);
@@ -372,90 +377,11 @@ export function createOutdoorEnvironment(scene: THREE.Scene): OutdoorEnvironment
     wallGroup.add(board);
   }
 
-  // Vertical exterior corner trim boards on left and right ends of the house wall
-  const cornerTrimGeo = new THREE.BoxGeometry(0.11, boardCount * boardReveal + 0.4, 0.042);
-  const cornerTrimL = new THREE.Mesh(cornerTrimGeo, trimMat);
-  cornerTrimL.position.set(-wallWidth / 2 + 0.055, 0.55, 0.014);
-  cornerTrimL.castShadow = true;
-  cornerTrimL.receiveShadow = true;
-  wallGroup.add(cornerTrimL);
-
-  const cornerTrimR = cornerTrimL.clone();
-  cornerTrimR.position.x = wallWidth / 2 - 0.055;
-  wallGroup.add(cornerTrimR);
-
-  // Subtle horizontal window sill & lower casing hint high up on the left side of the siding wall
-  const windowGroup = new THREE.Group();
-  windowGroup.position.set(-1.35, 0.88, 0.015);
-  wallGroup.add(windowGroup);
-
-  const sill = new THREE.Mesh(new THREE.BoxGeometry(0.96, 0.036, 0.085), trimMat);
-  sill.position.set(0, -0.42, 0.025);
-  sill.castShadow = true;
-  sill.receiveShadow = true;
-  windowGroup.add(sill);
-
-  const apronTrim = new THREE.Mesh(new THREE.BoxGeometry(0.88, 0.045, 0.026), trimMat);
-  apronTrim.position.set(0, -0.46, 0.005);
-  apronTrim.castShadow = true;
-  windowGroup.add(apronTrim);
-
-  const frameLeft = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.92, 0.034), trimMat);
-  frameLeft.position.set(-0.41, 0.04, 0.01);
-  frameLeft.castShadow = true;
-  windowGroup.add(frameLeft);
-
-  const frameRight = frameLeft.clone();
-  frameRight.position.x = 0.41;
-  windowGroup.add(frameRight);
-
-  const glassMat = new THREE.MeshPhysicalMaterial({
-    color: '#1b242c',
-    roughness: 0.06,
-    metalness: 0.1,
-    reflectivity: 0.9,
-    clearcoat: 1.0,
-  });
-  const glassPane = new THREE.Mesh(new THREE.PlaneGeometry(0.76, 0.88), glassMat);
-  glassPane.position.set(0, 0.04, 0.004);
-  windowGroup.add(glassPane);
-
   // Soft roof eave overhang high above so sunlight feels naturally architectural
-  const eave = new THREE.Mesh(new THREE.BoxGeometry(wallWidth + 0.4, 0.09, 0.55), trimMat);
-  eave.position.set(0, 1.98, 0.24);
+  const eave = new THREE.Mesh(new THREE.BoxGeometry(wallWidth + 0.6, 0.09, 0.55), trimMat);
+  eave.position.set(0, 2.35, 0.24);
   eave.castShadow = true;
   wallGroup.add(eave);
-
-  // Subtle distant backyard cedar fence & greenery backdrop beyond the house corner
-  const fenceMat = new THREE.MeshStandardMaterial({
-    color: '#7f7264',
-    roughness: 0.95,
-  });
-  const backFence = new THREE.Mesh(new THREE.BoxGeometry(16, 1.85, 0.06), fenceMat);
-  backFence.position.set(2.4, 0.1, -3.2);
-  backFence.receiveShadow = true;
-  group.add(backFence);
-
-  const hedgeMat = new THREE.MeshStandardMaterial({
-    color: '#3f5734',
-    roughness: 0.95,
-  });
-  const hedgeGroup = new THREE.Group();
-  const hedgePositions = [
-    [3.1, 0.65, -2.5, 0.85],
-    [3.8, 0.5, -2.2, 0.72],
-    [2.3, 0.48, -2.7, 0.68],
-    [-3.4, 0.58, -2.4, 0.82],
-    [-4.1, 0.5, -2.0, 0.75],
-  ];
-  const hedgeGeo = new THREE.IcosahedronGeometry(1, 2);
-  for (const [hx, hy, hz, hs] of hedgePositions) {
-    const h = new THREE.Mesh(hedgeGeo, hedgeMat);
-    h.position.set(hx, hy, hz);
-    h.scale.set(hs * 1.25, hs * 0.92, hs);
-    hedgeGroup.add(h);
-  }
-  group.add(hedgeGroup);
 
   // -------------------------------------------------------------------------
   // 5. Seasonal Winter Snow/Frost Dusting on Table Crevices & Sill
@@ -732,7 +658,6 @@ export function createOutdoorEnvironment(scene: THREE.Scene): OutdoorEnvironment
       fillLight.intensity = 0.52;
     }
 
-    hedgeMat.color.copy(pal.hedge);
     if (scene.fog instanceof THREE.FogExp2) {
       scene.fog.color.copy(skyUniforms.uHorizonColor.value);
     }
