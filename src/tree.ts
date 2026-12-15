@@ -20,6 +20,9 @@ export interface NodeWorldTransform {
   tipRadius: number;
   /** Smooth 3D centerline points from startPos to endPos */
   curvePoints: THREE.Vector3[];
+  /** Physical aeroelastic wind flexibility at start and end of this segment (0 on trunk/wired limbs, >0 on slender outer twigs) */
+  startWindFlex: number;
+  endWindFlex: number;
 }
 
 export interface FallingClipping {
@@ -65,6 +68,24 @@ function eulerToQuatTuple(x: number, y: number, z: number): QuatTuple {
   const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(x, y, z, 'YXZ'));
   return fromQuat(q);
 }
+
+/**
+ * Shared GLSL continuous world-space aeroelastic twig displacement field.
+ * Evaluated identically by fine bark twigs, terminal ruby winter buds, AND leaf petiole bases
+ * so 3D petioles remain welded to swaying twigs down to 0.000 mm!
+ */
+const SHARED_TWIG_WIND_GLSL = /* glsl */ `
+vec3 computeTwigWind(vec3 worldAnchor, float flex, float time, float windAmp) {
+  if (flex <= 0.0001) return vec3(0.0);
+  float spatialPhase = worldAnchor.x * 9.5 + worldAnchor.z * 7.8 + worldAnchor.y * 5.2;
+  float gust = 0.68 + 0.32 * sin(time * 0.48 + worldAnchor.x * 2.4);
+  float amp = flex * windAmp * 0.88 * gust;
+  float dx = (sin(time * 1.65 + spatialPhase) + 0.38 * sin(time * 3.1 + spatialPhase * 1.7)) * amp;
+  float dz = (cos(time * 1.38 + spatialPhase * 0.85) + 0.35 * cos(time * 2.75 + spatialPhase * 1.4)) * amp * 0.82;
+  float dy = -abs(dx + dz) * 0.22 + sin(time * 2.1 + spatialPhase) * amp * 0.16;
+  return vec3(dx, dy, dz);
+}
+`;
 
 /** Exact shortest distance between two 3D line segments [p1,q1] and [p2,q2] for branch collision avoidance */
 function segmentToSegmentDist(
@@ -129,8 +150,8 @@ const IDENTITY_QUAT: QuatTuple = { x: 0, y: 0, z: 0, w: 1 };
 
 /**
  * Creates a unique, randomly seeded young ~1-year-old Japanese Maple (Acer palmatum) sapling ("naegi" whip)
- * with varied lean, subtle curve, shoot heights/angles, and a slender supple unwired trunk — ready to be
- * wired with copper and dramatically shaped from the very beginning, growing differently every time!
+ * with graceful organic movement, slender coral-barked opposite lateral shoots, and a supple unwired trunk
+ * ready to be wired with copper and sculpted from Day 1.
  */
 export function createInitialBonsaiState(
   seed = Math.floor(Math.random() * 2147483646) + 1,
@@ -158,14 +179,14 @@ export function createInitialBonsaiState(
       wireBendQuat: { ...IDENTITY_QUAT },
       woodSet: 1.0,
       length: params.length,
-      targetLength: params.length * (1.12 + rand() * 0.16),
+      targetLength: params.length * (1.14 + rand() * 0.16),
       radius: params.radius,
       order: params.order,
-      ageDays: params.ageDays ?? Math.max(40, 240 - params.order * 70 + Math.floor(rand() * 35)),
-      vigor: 0.86 + rand() * 0.14,
+      ageDays: params.ageDays ?? Math.max(35, 240 - params.order * 75 + Math.floor(rand() * 30)),
+      vigor: 0.88 + rand() * 0.12,
       pruned: false,
       cutAgeDays: 999,
-      budPotential: 0.55 + rand() * 0.25,
+      budPotential: 0.58 + rand() * 0.24,
       wire: null,
       wireBite: 0,
       seed: seed + id * 137,
@@ -174,114 +195,128 @@ export function createInitialBonsaiState(
     return id;
   }
 
-  // Randomized sapling personality: lean direction, twist, segment proportions, shoot arrangement
   const leanSign = rand() > 0.5 ? 1 : -1;
   const jitter = (amp: number) => (rand() - 0.5) * amp;
-  const baseScale = 0.88 + rand() * 0.24;
+  const baseScale = 0.90 + rand() * 0.22;
 
-  // --- Slender, Supple 1-Year-Old Sapling Trunk Whip (4 bendable segments, ~15–20 cm tall) ---
+  // --- Slender, Supple 1-Year-Old Sapling Trunk Whip (4 bendable segments, ~16–21 cm tall) ---
   const t1 = addNode({
     parentId: null,
-    euler: [jitter(0.14), jitter(0.35), leanSign * (0.04 + rand() * 0.14) * -1],
-    length: (0.044 + rand() * 0.010) * baseScale,
-    radius: 0.0042 + rand() * 0.0009,
+    euler: [jitter(0.14), jitter(0.35), leanSign * -(0.06 + rand() * 0.14)],
+    length: (0.045 + rand() * 0.009) * baseScale,
+    radius: 0.0044 + rand() * 0.0008,
     order: 0,
-    ageDays: 240 + Math.floor(rand() * 50),
+    ageDays: 260 + Math.floor(rand() * 45),
   });
   const t2 = addNode({
     parentId: t1,
-    euler: [jitter(0.18), jitter(0.35), leanSign * (0.06 + rand() * 0.18)],
-    length: (0.042 + rand() * 0.010) * baseScale,
-    radius: 0.0034 + rand() * 0.0007,
+    euler: [jitter(0.16), jitter(0.32), leanSign * (0.08 + rand() * 0.17)],
+    length: (0.043 + rand() * 0.009) * baseScale,
+    radius: 0.0035 + rand() * 0.0006,
     order: 0,
-    ageDays: 195 + Math.floor(rand() * 40),
+    ageDays: 205 + Math.floor(rand() * 40),
   });
   const t3 = addNode({
     parentId: t2,
-    euler: [jitter(0.18), jitter(0.35), leanSign * -(0.05 + rand() * 0.16)],
-    length: (0.038 + rand() * 0.010) * baseScale,
-    radius: 0.0027 + rand() * 0.0005,
+    euler: [jitter(0.16), jitter(0.32), leanSign * -(0.06 + rand() * 0.15)],
+    length: (0.039 + rand() * 0.009) * baseScale,
+    radius: 0.0026 + rand() * 0.0005,
     order: 0,
     ageDays: 145 + Math.floor(rand() * 35),
   });
   const t4 = addNode({
     parentId: t3,
-    euler: [jitter(0.18), jitter(0.35), leanSign * (0.04 + rand() * 0.14)],
-    length: (0.032 + rand() * 0.010) * baseScale,
-    radius: 0.0020 + rand() * 0.0004,
+    euler: [jitter(0.16), jitter(0.32), leanSign * (0.04 + rand() * 0.13)],
+    length: (0.033 + rand() * 0.008) * baseScale,
+    radius: 0.0018 + rand() * 0.0003,
     order: 0,
-    ageDays: 95 + Math.floor(rand() * 30),
+    ageDays: 85 + Math.floor(rand() * 25),
   });
 
-  // --- Randomized Young Surface Roots (anchored deep underground, thickening into unique nebari) ---
-  const rootCount = 4 + Math.floor(rand() * 3); // 4..6 roots
+  // --- Young Surface Nebari Roots ---
+  const rootCount = 5 + Math.floor(rand() * 2);
   const rootBaseYaw = rand() * Math.PI * 2;
   for (let ri = 0; ri < rootCount; ri++) {
-    const yaw = rootBaseYaw + (ri / rootCount) * Math.PI * 2 + jitter(0.45);
+    const yaw = rootBaseYaw + (ri / rootCount) * Math.PI * 2 + jitter(0.42);
     addNode({
       parentId: t1,
       attachT: 0.08,
       euler: [1.45, yaw, 0.0],
-      length: 0.025 + rand() * 0.010,
-      radius: 0.0028 + rand() * 0.0008,
+      length: 0.026 + rand() * 0.010,
+      radius: 0.0028 + rand() * 0.0007,
       order: 1,
-      ageDays: 250,
+      ageDays: 265,
       isRoot: true,
     });
   }
 
-  // --- Randomized Tender First-Year Lateral Shoots (2–4 varied shoots + paired apical shoots) ---
-  const lateralCount = 2 + Math.floor(rand() * 3); // 2..4 shoots
+  // --- Tender First-Year Lateral Shoots (gracefully sweeping outward & branching into delicate sub-twigs) ---
+  const lateralCount = 3 + Math.floor(rand() * 2); // 3..4 primary shoots
   const trunkHosts = [t2, t3, t3, t4];
   let sideToggle = leanSign;
   for (let li = 0; li < lateralCount; li++) {
     const host = trunkHosts[Math.min(trunkHosts.length - 1, li)];
     sideToggle *= -1;
     const isRear = li === 2;
-    addNode({
+    const latId = addNode({
       parentId: host,
-      attachT: 0.42 + rand() * 0.52,
+      attachT: 0.45 + rand() * 0.45,
       euler: [
-        isRear ? -(0.35 + rand() * 0.35) : 0.12 + jitter(0.28),
-        sideToggle * (0.25 + rand() * 0.65),
-        sideToggle * (0.58 + rand() * 0.38),
+        isRear ? -(0.48 + rand() * 0.32) : 0.14 + jitter(0.30),
+        sideToggle * (0.30 + rand() * 0.65),
+        sideToggle * (0.72 + rand() * 0.34), // Graceful outward plagiotropic sweep (~45-62 deg from vertical)
       ],
-      length: (0.025 + rand() * 0.014) * baseScale,
-      radius: 0.0015 + rand() * 0.0005,
+      length: (0.028 + rand() * 0.012) * baseScale,
+      radius: 0.0014 + rand() * 0.00035,
       order: 1,
-      ageDays: 65 + Math.floor(rand() * 60),
+      ageDays: 65 + Math.floor(rand() * 45),
     });
+
+    // Give lower primary shoots a delicate forked secondary twiglet so initial foliage pads already show Opposite-Decussate grace!
+    if (li < 2) {
+      for (const sgn of [-1, 1]) {
+        addNode({
+          parentId: latId,
+          attachT: 0.94,
+          euler: [0.06 + jitter(0.14), sgn * (0.42 + rand() * 0.18), sgn * (0.28 + rand() * 0.14)],
+          length: (0.018 + rand() * 0.007) * baseScale,
+          radius: 0.00095 + rand() * 0.0002,
+          order: 2,
+          ageDays: 38 + Math.floor(rand() * 20),
+        });
+      }
+    }
   }
 
-  // Opposite paired young crown shoots at sapling tip
+  // Opposite paired young crown shoots at sapling apex
   const apexYaw = rand() * Math.PI;
   addNode({
     parentId: t4,
-    attachT: 0.84 + rand() * 0.12,
-    euler: [0.18 + jitter(0.14), apexYaw + 0.45, -0.38 - rand() * 0.18],
-    length: (0.022 + rand() * 0.009) * baseScale,
-    radius: 0.0014 + rand() * 0.0003,
+    attachT: 0.92,
+    euler: [0.16 + jitter(0.12), apexYaw + 0.42, -0.44 - rand() * 0.16],
+    length: (0.022 + rand() * 0.008) * baseScale,
+    radius: 0.0012 + rand() * 0.0002,
     order: 1,
-    ageDays: 55,
+    ageDays: 45,
   });
   addNode({
     parentId: t4,
-    attachT: 0.94,
-    euler: [-0.16 + jitter(0.14), apexYaw - 0.45, 0.35 + rand() * 0.18],
-    length: (0.020 + rand() * 0.009) * baseScale,
-    radius: 0.0013 + rand() * 0.0003,
+    attachT: 0.96,
+    euler: [-0.14 + jitter(0.12), apexYaw - 0.42, 0.42 + rand() * 0.16],
+    length: (0.020 + rand() * 0.008) * baseScale,
+    radius: 0.0011 + rand() * 0.0002,
     order: 1,
-    ageDays: 45,
+    ageDays: 40,
   });
 
   return {
     version: 2,
     seed,
     totalSimDays: 250,
-    dayOfYear: 46, // Fresh Portland Spring (May) — peak supple wiring & growth season!
+    dayOfYear: 46, // Fresh Portland Spring (May)
     hourOfDay: 10.2,
     lastRealTimestamp: Date.now(),
-    timeSpeed: 1, // Minimum speed is always 1x real time
+    timeSpeed: 1,
     soilMoisture: 0.78,
     pruneCount: 0,
     nextNodeId: nextId,
@@ -290,68 +325,189 @@ export function createInitialBonsaiState(
 }
 
 /**
- * Builds a gentle cupped, crossed-frond botanical geometry for Japanese Maple leaf clusters
- * so leaves have realistic 3D volume from EVERY camera orbit angle (including top-down!).
+ * Builds a true 3D sculpted single Japanese Maple (Acer palmatum) 7-lobed palmate leaf mesh
+ * WITH an attached 3D tapered crimson petiole (leaf stalk) emerging directly from local origin (0,0,0)!
+ *
+ * - Origin (0,0,0) = exact opposite-decussate node surface on the twig!
+ * - +Z = petiole & central lobe axis; +Y = adaxial upper cuticle normal; +X = palmate span.
+ * - Palmate vein hub at UV = (0.50, 0.24) is welded directly to the 3D petiole tip (0, hubY, petioleLen).
+ * - Polar radial rays align directly with the 7 measured primary veins [0, ±35°, ±71°, ±114.5°]
+ *   creating crisp 3D V-rib palmate pleating, natural dome arch, and graceful acuminate tip droop!
  */
-function createCuppedLeafClusterGeometry(): THREE.BufferGeometry {
-  // Two gently arched, cupped botanical planes arranged like a natural forked maple spray
+function createSculptedPalmateLeafGeometry(): THREE.BufferGeometry {
   const positions: number[] = [];
   const normals: number[] = [];
   const uvs: number[] = [];
+  const leafData: number[] = []; // x = isPetiole [0..1], y = radialDist [0..1]
   const indices: number[] = [];
 
-  // Three golden-angle curved botanical maple frond planes for fuller 3D cloud-pad volume from every orbit angle
-  const cards = [
-    { rotY: 0.0, tiltX: -0.22, offsetY: 0.0, scale: 1.0 },
-    { rotY: 2.06, tiltX: -0.32, offsetY: 0.0045, scale: 0.90 },
-    { rotY: 4.18, tiltX: -0.28, offsetY: 0.008, scale: 0.84 },
+  const HUB_U = 0.50;
+  const HUB_V = 0.24;
+  const petioleLen = 0.0124; // 12.4 mm slender crimson petiole stalk
+  const bladeSize = 0.0305; // ~26 mm natural shohin/chuhin bonsai maple blade span
+  const hubY = 0.0017;
+
+  // --- Part 1: 3D Tapered Crimson Petiole (4 rings x 5 wrapped radial vertices = 24 triangles) ---
+  const petRings = 3;
+  const petSides = 4;
+  for (let ir = 0; ir <= petRings; ir++) {
+    const s = ir / petRings; // 0 = swollen pulvinus collar at twig node, 1 = palmate blade sinus hub
+    const z = s * petioleLen;
+    const y = Math.sin(s * Math.PI * 0.64) * (hubY / Math.sin(Math.PI * 0.64));
+    // Pulvinus swelling at twig node (0.46mm) -> slender stalk (0.25mm) -> slight sinus flare (0.34mm)
+    const rad =
+      s < 0.35
+        ? 0.00046 * (1 - s / 0.35) + 0.00026 * (s / 0.35)
+        : 0.00026 + Math.pow((s - 0.35) / 0.65, 1.6) * 0.00010;
+    const petFlag = 1.0 - s * 0.58; // 1.0 -> 0.42 (all > 0.20 so shader shades as opaque crimson petiole!)
+
+    for (let is = 0; is <= petSides; is++) {
+      const ang = (is / petSides) * Math.PI * 2;
+      const cx = Math.cos(ang);
+      const cy = Math.sin(ang);
+      positions.push(cx * rad, y + cy * rad * 0.88, z);
+      normals.push(cx, cy, 0.08);
+      uvs.push(HUB_U, HUB_V);
+      leafData.push(petFlag, s * 0.16);
+    }
+  }
+
+  const petStride = petSides + 1;
+  for (let ir = 0; ir < petRings; ir++) {
+    for (let is = 0; is < petSides; is++) {
+      const a = ir * petStride + is;
+      const b = a + 1;
+      const c = (ir + 1) * petStride + is;
+      const d = c + 1;
+      indices.push(a, c, b);
+      indices.push(b, c, d);
+    }
+  }
+
+  // --- Part 2: Polar-Radial 7-Lobed Sculpted Palmate Blade Centered at UV (0.50, 0.24) ---
+  // Exact 7 primary vein angles (radians from +V/+Z) measured from our compiled Acer palmatum macro leaf
+  const LOBE_ANGLES = [-1.998, -1.239, -0.611, 0.0, 0.611, 1.239, 1.998];
+
+  // Ordered angular rays around (-PI, +PI] passing right through all 7 primary veins & all 6 inter-lobe sinuses!
+  const rayAnglesDeg = [
+    -180, -158, -136,
+    -114.5, // Basal left lobe midrib
+    -92.5,  // Sinus
+    -70.5,  // Mid-lateral left lobe midrib
+    -52.5,  // Sinus
+    -35.0,  // Upper-lateral left lobe midrib
+    -17.5,  // Sinus
+    0.0,    // Central lobe midrib
+    17.5,   // Sinus
+    35.0,   // Upper-lateral right lobe midrib
+    52.5,   // Sinus
+    70.5,   // Mid-lateral right lobe midrib
+    92.5,   // Sinus
+    114.5,  // Basal right lobe midrib
+    136, 158,
   ];
+  const rayCount = rayAnglesDeg.length; // 18 rays (wraps cleanly back to -180/+180)
+  const ringFracs = [0.14, 0.34, 0.58, 0.80, 1.0];
+  const ringCount = ringFracs.length;
 
-  const size = 0.043;
-  let vertOffset = 0;
+  function bladeHeightAndPos(u: number, v: number): { pos: THREE.Vector3; radialNorm: number } {
+    const du = u - HUB_U;
+    const dv = v - HUB_V;
+    const r = Math.hypot(du, dv);
+    const rNorm = Math.min(1.0, r / 0.64);
+    const theta = Math.atan2(du, dv);
 
-  for (const card of cards) {
-    const segsX = 2;
-    const segsY = 2;
-    const m = new THREE.Matrix4()
-      .makeRotationY(card.rotY)
-      .multiply(new THREE.Matrix4().makeRotationX(card.tiltX));
-
-    for (let iy = 0; iy <= segsY; iy++) {
-      const fy = iy / segsY; // 0 = stem base, 1 = outer leaf tips
-      for (let ix = 0; ix <= segsX; ix++) {
-        const fx = ix / segsX - 0.5; // -0.5 .. 0.5
-        // Natural gentle maple leaf arch & slight downward droop at outer tips
-        const lx = fx * size * card.scale;
-        const ly = fy * size * card.scale;
-        const cup = (fx * fx * 0.35 - Math.pow(fy, 1.8) * 0.22) * size * card.scale;
-
-        const v = new THREE.Vector3(lx, ly + card.offsetY, cup).applyMatrix4(m);
-        const n = new THREE.Vector3(fx * 0.25, 0.35, 1).normalize().applyMatrix4(m).normalize();
-        positions.push(v.x, v.y, v.z);
-        normals.push(n.x, n.y, n.z);
-        uvs.push(ix / segsX, fy);
-      }
+    // Distance to nearest of the 7 primary lobe veins -> creates authentic 3D V-rib palmate pleating!
+    let minAng = Math.PI;
+    for (let k = 0; k < LOBE_ANGLES.length; k++) {
+      const diff = Math.abs(theta - LOBE_ANGLES[k]);
+      if (diff < minAng) minAng = diff;
     }
+    // Primary vein sits in a subtle adaxial V-channel while lamina between midrib & margin arches softly upward
+    const pleatWave = 0.5 * (1.0 - Math.cos(Math.min(Math.PI, minAng * 5.6)));
+    const pleatEnvelope = smoothstep(0.04, 0.25, r) * (1.0 - smoothstep(0.48, 0.74, r) * 0.55);
+    const pleatY = pleatWave * pleatEnvelope * 0.048 * bladeSize;
 
-    const row = segsX + 1;
-    for (let iy = 0; iy < segsY; iy++) {
-      for (let ix = 0; ix < segsX; ix++) {
-        const a = vertOffset + iy * row + ix;
-        const b = a + 1;
-        const c = a + row;
-        const d = c + 1;
-        indices.push(a, b, c);
-        indices.push(b, d, c);
-      }
+    // Gentle upward arch out of sinus hub followed by natural gravity droop toward acuminate lobe tips
+    const archY = (r * 0.13 - Math.pow(rNorm, 2.15) * 0.22) * bladeSize;
+    // Slight cross-cupping so outer lateral lobes cradle sunlight naturally
+    const cupY = Math.pow(Math.abs(du) * 1.4, 2.0) * 0.032 * bladeSize;
+
+    const x = du * bladeSize;
+    const z = petioleLen + dv * bladeSize;
+    const y = hubY + archY + pleatY + cupY;
+    return { pos: new THREE.Vector3(x, y, z), radialNorm: rNorm };
+  }
+
+  // Center hub vertex welded directly to petiole tip (0, hubY, petioleLen)
+  const hubVertIdx = positions.length / 3;
+  positions.push(0, hubY, petioleLen);
+  normals.push(0, 1, 0);
+  uvs.push(HUB_U, HUB_V);
+  leafData.push(0.0, 0.16);
+
+  const ringStartIdx = positions.length / 3;
+
+  for (let ir = 0; ir < ringCount; ir++) {
+    const frac = ringFracs[ir];
+    for (let ia = 0; ia <= rayCount; ia++) {
+      const deg = ia === rayCount ? 180 : rayAnglesDeg[ia];
+      const rad = (deg * Math.PI) / 180;
+      const dirU = Math.sin(rad);
+      const dirV = Math.cos(rad);
+
+      // Ray distance from (HUB_U, HUB_V) to the UV square boundary [0.006, 0.994] so ZERO serrated teeth ever clip!
+      let maxRay = 10.0;
+      if (dirU > 1e-5) maxRay = Math.min(maxRay, (0.994 - HUB_U) / dirU);
+      else if (dirU < -1e-5) maxRay = Math.min(maxRay, (0.006 - HUB_U) / dirU);
+      if (dirV > 1e-5) maxRay = Math.min(maxRay, (0.994 - HUB_V) / dirV);
+      else if (dirV < -1e-5) maxRay = Math.min(maxRay, (0.006 - HUB_V) / dirV);
+
+      const u = HUB_U + dirU * maxRay * frac;
+      const v = HUB_V + dirV * maxRay * frac;
+      const { pos, radialNorm } = bladeHeightAndPos(u, v);
+
+      // Analytical finite-difference normal on the smooth sculpted palmate surface
+      const eps = 0.012;
+      const pR = bladeHeightAndPos(Math.min(0.998, u + eps), v).pos;
+      const pU = bladeHeightAndPos(u, Math.min(0.998, v + eps)).pos;
+      const tanU = pR.sub(pos);
+      const tanV = pU.sub(pos);
+      // Right (+X) = tanU, Forward (+Z) = tanV => Up (+Y) = tanV x tanU!
+      const n = new THREE.Vector3().crossVectors(tanV, tanU).normalize();
+      if (n.y < 0) n.negate();
+
+      positions.push(pos.x, pos.y, pos.z);
+      normals.push(n.x, n.y, n.z);
+      uvs.push(u, v);
+      leafData.push(0.0, 0.16 + radialNorm * 0.84);
     }
-    vertOffset += (segsX + 1) * (segsY + 1);
+  }
+
+  const rayStride = rayCount + 1;
+  // Inner triangle fan from hubVertIdx to first ring (CCW looking from +Y adaxial top)
+  for (let ia = 0; ia < rayCount; ia++) {
+    const r0 = ringStartIdx + ia;
+    const r1 = r0 + 1;
+    indices.push(hubVertIdx, r1, r0);
+  }
+  // Outer radial quad rings
+  for (let ir = 0; ir < ringCount - 1; ir++) {
+    for (let ia = 0; ia < rayCount; ia++) {
+      const a = ringStartIdx + ir * rayStride + ia;
+      const b = a + 1;
+      const c = a + rayStride;
+      const d = c + 1;
+      indices.push(a, b, c);
+      indices.push(b, d, c);
+    }
   }
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
   geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setAttribute('aLeafData', new THREE.Float32BufferAttribute(leafData, 2));
   geo.setIndex(indices);
   return geo;
 }
@@ -382,41 +538,57 @@ export function createBonsaiTreeSystem(
   const highlightGroup = new THREE.Group();
   group.add(highlightGroup);
 
-  // --- AAA Multi-Layered Japanese Maple Bark Material ---
-  // Combines macro+micro bark detail, branch-crotch cavity AO, height-lerp creeping root moss & lichen,
-  // botanical trunk-to-twig maturation (silvery mature trunk -> olive-russet young shoots), and Portland rain wetness!
+  // Shared animation uniforms across bark, winter buds, leaves, and leaf shadow-depth pass
+  const sharedWindUniforms = {
+    uTime: { value: 0.0 },
+    uWindStrength: { value: 0.0045 },
+  };
+
+  // --- AAA Multi-Layered Japanese Maple (Acer palmatum) Bark Material ---
+  // Transitions authentically from lacquered coral-crimson / olive-russet 1st-year twigs (with opposite nodal rings!)
+  // to silvery-taupe furrowed mature bark with height-lerp creeping root moss & pale Kyoto lichen!
   const barkTex = createMapleBarkTextures();
   const barkUniforms = {
     uWetness: { value: 0.0 },
     uFrost: { value: 0.0 },
+    uTime: sharedWindUniforms.uTime,
+    uWindStrength: sharedWindUniforms.uWindStrength,
   };
 
   const barkMat = new THREE.MeshStandardMaterial({
     map: barkTex.map,
     normalMap: barkTex.normalMap,
-    normalScale: new THREE.Vector2(1.45, 1.45),
+    normalScale: new THREE.Vector2(1.38, 1.38),
     roughnessMap: barkTex.roughnessMap,
-    roughness: 0.92,
+    roughness: 0.90,
     metalness: 0.02,
   });
 
   barkMat.onBeforeCompile = (shader) => {
     shader.uniforms.uWetness = barkUniforms.uWetness;
     shader.uniforms.uFrost = barkUniforms.uFrost;
+    shader.uniforms.uTime = barkUniforms.uTime;
+    shader.uniforms.uWindStrength = barkUniforms.uWindStrength;
 
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
         `#include <common>
         attribute vec4 aBarkData;
+        attribute float aWindFlex;
+        uniform float uTime;
+        uniform float uWindStrength;
         varying vec4 vBarkData;
         varying vec3 vBarkWorldNormal;
-        varying vec3 vBarkWorldPos;`,
+        varying vec3 vBarkWorldPos;
+        ${SHARED_TWIG_WIND_GLSL}`,
       )
       .replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
         vBarkData = aBarkData;
+        vec3 rawWorldPos = ( modelMatrix * vec4( transformed, 1.0 ) ).xyz;
+        transformed += computeTwigWind( rawWorldPos, aWindFlex, uTime, uWindStrength );
         vBarkWorldNormal = normalize( mat3( modelMatrix ) * objectNormal );
         vBarkWorldPos = ( modelMatrix * vec4( transformed, 1.0 ) ).xyz;`,
       );
@@ -432,48 +604,61 @@ export function createBonsaiTreeSystem(
         varying vec3 vBarkWorldPos;`,
       )
       .replace(
+        '#include <normal_fragment_maps>',
+        `#include <normal_fragment_maps>
+        // Smooth young coral-barked Acer palmatum shoots have taut smooth epidermis; mature trunk has deep bark fissures!
+        normal = normalize( mix( nonPerturbedNormal, normal, 0.24 + 0.76 * vBarkData.z ) );`,
+      )
+      .replace(
         '#include <map_fragment>',
         `#ifdef USE_MAP
           vec4 macroBark = texture2D( map, vMapUv );
-          // AAA Macro + Micro multi-frequency bark detail (eliminates close-up blur & tiling!)
           vec4 microBark = texture2D( map, vMapUv * 2.75 + vec2(0.37, 0.19) );
-          vec3 barkCol = macroBark.rgb * (0.78 + microBark.rgb * 0.44);
+          vec3 matureBark = macroBark.rgb * (0.80 + microBark.rgb * 0.42);
 
-          // Bark luminance serves as heightfield for cavity darkening & AAA Height-Lerp moss creeping!
           float barkHeight = dot(macroBark.rgb, vec3(0.299, 0.587, 0.114));
           float cavityDark = smoothstep(0.16, 0.58, barkHeight);
-          barkCol *= mix(0.68, 1.06, cavityDark);
+          matureBark *= mix(0.70, 1.06, cavityDark);
 
-          // Botanical Acer palmatum age maturation: mature gray-taupe trunk -> smooth olive-russet young twigs!
+          // Authentic Acer palmatum twig-to-trunk maturation:
+          // Young 1st/2nd-year shoots flush lacquered coral-burgundy on their UV-exposed upper half & warm olive-russet underneath!
           float maturity = vBarkData.z;
-          vec3 youngShootTint = vec3(0.54, 0.50, 0.36);
-          barkCol = mix(barkCol * vec3(0.92, 0.94, 0.78) * 0.72 + youngShootTint * 0.28, barkCol, maturity);
-
-          // Vertex-baked branch junction socket AO (natural dark creases inside limb forks!)
-          float junctionAO = vBarkData.x;
-          barkCol *= mix(0.58, 1.0, junctionAO);
-
-          // AAA Height-Lerp creeping velvet cushion moss + damp dark root soil up the nebari root flare!
-          // Linear-space deep forest moss tone matching the cushion moss bed, creeping tightly inside bark fissures!
-          float rootProx = vBarkData.y;
           float upFacing = clamp(vBarkWorldNormal.y, 0.0, 1.0);
-          float crevice = 1.0 - smoothstep(0.12, 0.54, barkHeight);
-          float mossMask = smoothstep(0.32, 0.84, rootProx * 1.05 + crevice * 0.42 + upFacing * 0.14);
-          vec3 wetRootMoss = vec3(0.042, 0.088, 0.020);
-          // Damp earthy base darkening right at soil line
-          barkCol *= mix(1.0, 0.70, smoothstep(0.28, 1.0, rootProx));
-          barkCol = mix(barkCol, wetRootMoss, mossMask * 0.58);
+          float sunSide = clamp(vBarkWorldNormal.y * 0.65 + 0.35, 0.0, 1.0);
+          vec3 coralTwigTop = vec3(0.39, 0.13, 0.095);
+          vec3 oliveTwigUnder = vec3(0.31, 0.32, 0.17);
+          vec3 youngTwigCol = mix(oliveTwigUnder, coralTwigTop, smoothstep(0.22, 0.82, sunSide));
+          // Subtle pale nodal ring scar where opposite petioles clasp the twig (encoded in vBarkData.w)
+          float nodalRing = smoothstep(0.72, 0.98, vBarkData.w);
+          youngTwigCol = mix(youngTwigCol, vec3(0.46, 0.34, 0.26), nodalRing * 0.42);
+          // Smooth multi-year corking transition with subtle vertical striation ("snakebark" lenticel hints)
+          vec3 midBark = matureBark * vec3(0.96, 0.92, 0.82) * 0.76 + youngTwigCol * 0.32;
+          vec3 barkCol = maturity < 0.5
+            ? mix(youngTwigCol * (0.88 + 0.24 * barkHeight), midBark, maturity * 2.0)
+            : mix(midBark, matureBark, (maturity - 0.5) * 2.0);
 
-          // Subtle pale sage Kyoto lichen kisses on mature upward-facing trunk/limb surfaces
+          // Soft natural branch-collar junction occlusion (zero harsh black rings!)
+          float junctionAO = vBarkData.x;
+          barkCol *= mix(0.76, 1.0, junctionAO);
+
+          // Height-lerp creeping velvet Kyoto moss + damp soil richness up the nebari root flare
+          float rootProx = vBarkData.y;
+          float crevice = 1.0 - smoothstep(0.12, 0.54, barkHeight);
+          float mossMask = smoothstep(0.34, 0.86, rootProx * 1.05 + crevice * 0.40 + upFacing * 0.14) * smoothstep(0.2, 0.7, maturity);
+          vec3 wetRootMoss = vec3(0.044, 0.092, 0.022);
+          barkCol *= mix(1.0, 0.72, smoothstep(0.30, 1.0, rootProx));
+          barkCol = mix(barkCol, wetRootMoss, mossMask * 0.56);
+
+          // Delicate pale sage Kyoto lichen on mature upward-facing trunk & primary limbs
           float lichenNoise = fract(sin(dot(floor(vBarkWorldPos.xz * 95.0), vec2(12.9898, 78.233))) * 43758.5453);
-          float lichenMask = smoothstep(0.55, 0.92, upFacing) * maturity * smoothstep(0.42, 0.75, barkHeight) * 0.16;
+          float lichenMask = smoothstep(0.55, 0.92, upFacing) * smoothstep(0.55, 1.0, maturity) * smoothstep(0.42, 0.75, barkHeight) * 0.16;
           barkCol = mix(barkCol, vec3(0.46, 0.52, 0.42), lichenMask * (0.6 + 0.4 * lichenNoise));
 
-          // Portland rain wetness: dampens & deepens bark richness organically
-          barkCol *= mix(1.0, 0.74, uWetness * (0.55 + 0.45 * upFacing));
+          // Portland rain wetness
+          barkCol *= mix(1.0, 0.72, uWetness * (0.55 + 0.45 * upFacing));
 
-          // Subtle winter frost rim on upward-facing dormant bark during rare cold snaps
-          barkCol = mix(barkCol, vec3(0.84, 0.89, 0.94), uFrost * smoothstep(0.5, 0.95, upFacing) * 0.32);
+          // Rare winter frost kiss
+          barkCol = mix(barkCol, vec3(0.84, 0.89, 0.94), uFrost * smoothstep(0.5, 0.95, upFacing) * 0.30);
 
           diffuseColor.rgb *= barkCol;
         #endif`,
@@ -481,10 +666,10 @@ export function createBonsaiTreeSystem(
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
-        // Wet rain sheen on upward-facing bark & smooth glossy young shoots
+        // Smooth young coral shoots have a taut satin sheen (~0.52); mature bark is matte (~0.90); rain adds wet gloss
         float wetUp = clamp(vBarkWorldNormal.y * 0.6 + 0.4, 0.0, 1.0);
-        roughnessFactor = mix(roughnessFactor, 0.44, uWetness * wetUp * 0.75);
-        roughnessFactor = mix(roughnessFactor * 0.84, roughnessFactor, vBarkData.z);`,
+        roughnessFactor = mix(0.50, roughnessFactor, vBarkData.z);
+        roughnessFactor = mix(roughnessFactor, 0.36, uWetness * wetUp * 0.78);`,
       );
   };
 
@@ -494,58 +679,108 @@ export function createBonsaiTreeSystem(
     metalness: 0.0,
   });
 
+  // Paired ruby-crimson Acer palmatum winter/apical scale buds (synced with twig wind!)
   const budMat = new THREE.MeshStandardMaterial({
-    color: '#5c2620',
-    roughness: 0.62,
+    color: '#7a1f1b',
+    roughness: 0.46,
     metalness: 0.02,
   });
+  budMat.onBeforeCompile = (shader) => {
+    shader.uniforms.uTime = sharedWindUniforms.uTime;
+    shader.uniforms.uWindStrength = sharedWindUniforms.uWindStrength;
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        attribute float aBudFlex;
+        attribute vec3 aBudAnchor;
+        uniform float uTime;
+        uniform float uWindStrength;
+        ${SHARED_TWIG_WIND_GLSL}`,
+      )
+      .replace(
+        '#include <project_vertex>',
+        `vec4 mvPosition = vec4( transformed, 1.0 );
+        #ifdef USE_INSTANCING
+          mvPosition = instanceMatrix * mvPosition;
+        #endif
+        vec4 budWorld = modelMatrix * mvPosition;
+        budWorld.xyz += computeTwigWind( aBudAnchor, aBudFlex, uTime, uWindStrength );
+        mvPosition = viewMatrix * budWorld;
+        gl_Position = projectionMatrix * mvPosition;`,
+      );
+  };
 
-  // --- Hyper-Realistic Dual-Texture Seasonal Foliage Material (Nano Banana 3 real RGBA sprites!) ---
+  // --- SIGGRAPH Biophysical Dual-Sided Single-Leaf + 3D Crimson Petiole System ---
   const leafTex = createMapleLeafTextures();
-  const maxLeafInstances = 1600;
-  const leafGeo = createCuppedLeafClusterGeometry();
+  const maxLeafInstances = 3200;
+  const leafGeo = createSculptedPalmateLeafGeometry();
 
-  // AAA Foliage Instanced Attributes:
-  // aAutumnMix [0..1], aPhase (wind), aSpringTint [0..1], aCanopyAO [0.45..1.0], aCanopyNormal (vec3 sphere-transferred volume normal!)
-  const autumnArr = new Float32Array(maxLeafInstances);
-  const phaseArr = new Float32Array(maxLeafInstances);
-  const springArr = new Float32Array(maxLeafInstances);
-  const canopyAOArr = new Float32Array(maxLeafInstances);
+  // Per-instance biophysical & aeroelastic attributes packed cleanly into 3 slots (total 12/16 WebGL2 MAX_VERTEX_ATTRIBS!)
+  // Note: exact petiole world attachment anchor is instanceMatrix[3].xyz!
+  const leafParamsArr = new Float32Array(maxLeafInstances * 4); // x=autumnMix, y=phase, z=springTint, w=canopyAO
+  const leafWindSunArr = new Float32Array(maxLeafInstances * 2); // x=sunExposure, y=twigFlex
   const canopyNormalArr = new Float32Array(maxLeafInstances * 3);
-  const autumnAttr = new THREE.InstancedBufferAttribute(autumnArr, 1);
-  const phaseAttr = new THREE.InstancedBufferAttribute(phaseArr, 1);
-  const springAttr = new THREE.InstancedBufferAttribute(springArr, 1);
-  const canopyAOAttr = new THREE.InstancedBufferAttribute(canopyAOArr, 1);
+
+  const leafParamsAttr = new THREE.InstancedBufferAttribute(leafParamsArr, 4);
+  const leafWindSunAttr = new THREE.InstancedBufferAttribute(leafWindSunArr, 2);
   const canopyNormalAttr = new THREE.InstancedBufferAttribute(canopyNormalArr, 3);
-  leafGeo.setAttribute('aAutumnMix', autumnAttr);
-  leafGeo.setAttribute('aPhase', phaseAttr);
-  leafGeo.setAttribute('aSpringTint', springAttr);
-  leafGeo.setAttribute('aCanopyAO', canopyAOAttr);
+
+  leafGeo.setAttribute('aLeafParams', leafParamsAttr);
+  leafGeo.setAttribute('aLeafWindSun', leafWindSunAttr);
   leafGeo.setAttribute('aCanopyNormal', canopyNormalAttr);
 
   const leafUniforms = {
-    uTime: { value: 0 },
-    uWindStrength: { value: 0.0045 },
+    uTime: sharedWindUniforms.uTime,
+    uWindStrength: sharedWindUniforms.uWindStrength,
     uAutumnMap: { value: leafTex.autumnMap },
+    uTransMap: { value: leafTex.transMap },
     uSunDir: { value: new THREE.Vector3(0.5, 0.7, 0.5).normalize() },
     uSunColor: { value: new THREE.Color('#fff4dd') },
     uWetness: { value: 0.0 },
   };
 
+  // Shared local- + world-space leaf deformation snippet (used identically in color pass AND shadow depth pass!)
+  const LEAF_DEFORM_VERTEX_GLSL = /* glsl */ `
+    float instAutumn = aLeafParams.x;
+    float instPhase = aLeafParams.y;
+    // 1. Subtle autumn senescence inward margin curl around the palmate hub
+    float curlAmt = instAutumn * instAutumn * 0.0028 * max(0.0, aLeafData.y - 0.22);
+    transformed.y += curlAmt;
+
+    // 2. Local petiole torsion & gentle pitch nod around attachment origin (0,0,0) + high-frequency 7-lobe blade flutter
+    float gustLocal = 0.70 + 0.30 * sin(uTime * 0.55 + instPhase * 0.35);
+    float nodAngle = sin(uTime * 2.15 + instPhase) * uWindStrength * 9.5 * gustLocal;
+    float twistAngle = cos(uTime * 2.85 + instPhase * 1.31) * uWindStrength * 11.0 * gustLocal * aLeafData.y;
+    // Apply pitch nod around X through origin (0,0,0) so petiole base NEVER moves from (0,0,0)!
+    float cn = cos(nodAngle);
+    float sn = sin(nodAngle);
+    vec3 pNod = vec3(transformed.x, transformed.y * cn - transformed.z * sn, transformed.y * sn + transformed.z * cn);
+    // Apply torsional roll around Z (petiole axis)
+    float ct = cos(twistAngle);
+    float st = sin(twistAngle);
+    transformed = vec3(pNod.x * ct - pNod.y * st, pNod.x * st + pNod.y * ct, pNod.z);
+    // High-frequency acuminate lobe-tip flutter
+    float tipMask = smoothstep(0.25, 1.0, aLeafData.y);
+    transformed.y += sin(uTime * 4.6 + instPhase * 1.9 + uv.x * 7.0) * uWindStrength * 0.42 * tipMask * gustLocal;
+  `;
+
   const leafMat = new THREE.MeshStandardMaterial({
     map: leafTex.greenMap,
     normalMap: leafTex.normalMap,
-    normalScale: new THREE.Vector2(0.75, 0.75),
-    alphaTest: 0.38,
+    normalScale: new THREE.Vector2(0.92, 0.92),
+    alphaTest: 0.42,
     side: THREE.DoubleSide,
-    roughness: 0.52,
-    metalness: 0.02,
+    roughness: 0.54,
+    metalness: 0.0,
+    envMapIntensity: 0.40,
   });
 
   leafMat.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = leafUniforms.uTime;
     shader.uniforms.uWindStrength = leafUniforms.uWindStrength;
     shader.uniforms.uAutumnMap = leafUniforms.uAutumnMap;
+    shader.uniforms.uTransMap = leafUniforms.uTransMap;
     shader.uniforms.uSunDir = leafUniforms.uSunDir;
     shader.uniforms.uSunColor = leafUniforms.uSunColor;
     shader.uniforms.uWetness = leafUniforms.uWetness;
@@ -554,44 +789,48 @@ export function createBonsaiTreeSystem(
       .replace(
         '#include <common>',
         `#include <common>
-        attribute float aAutumnMix;
-        attribute float aPhase;
-        attribute float aSpringTint;
-        attribute float aCanopyAO;
+        attribute vec2 aLeafData;
+        attribute vec4 aLeafParams;
+        attribute vec2 aLeafWindSun;
         attribute vec3 aCanopyNormal;
         uniform float uTime;
         uniform float uWindStrength;
+        varying vec2 vLeafData;
         varying float vAutumnMix;
         varying float vSpringTint;
         varying float vCanopyAO;
+        varying float vSunExposure;
+        varying float vPhase;
         varying vec3 vCanopyViewNormal;
-        varying vec3 vLeafWorldPos;`,
+        varying vec3 vLeafWorldPos;
+        ${SHARED_TWIG_WIND_GLSL}`,
       )
       .replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
-        vAutumnMix = aAutumnMix;
-        vSpringTint = aSpringTint;
-        vCanopyAO = aCanopyAO;
-        // Transfer sphere-projected volumetric canopy normal into view space (Guerrilla / SpeedTree normal transfer!)
+        vLeafData = aLeafData;
+        vAutumnMix = aLeafParams.x;
+        vPhase = aLeafParams.y;
+        vSpringTint = aLeafParams.z;
+        vCanopyAO = aLeafParams.w;
+        vSunExposure = aLeafWindSun.x;
         vCanopyViewNormal = normalize( ( viewMatrix * vec4( aCanopyNormal, 0.0 ) ).xyz );
-        // Hierarchical wind: gentle branch sway + high-frequency maple tip flutter
-        float flutter = uv.y * uWindStrength;
-        float gust = 0.72 + 0.28 * sin(uTime * 0.55 + aPhase * 0.3);
-        float w1 = sin(uTime * 2.0 + aPhase) * flutter * gust;
-        float w2 = cos(uTime * 2.9 + aPhase * 1.37) * flutter * 0.65 * gust;
-        transformed.x += w1;
-        transformed.z += w2;
-        transformed.y += sin(uTime * 1.5 + aPhase * 0.8) * flutter * 0.35;`,
+        ${LEAF_DEFORM_VERTEX_GLSL}`,
       )
       .replace(
-        '#include <worldpos_vertex>',
-        `#include <worldpos_vertex>
-        vec4 leafWp = vec4( transformed, 1.0 );
+        '#include <project_vertex>',
+        `vec4 mvPosition = vec4( transformed, 1.0 );
+        vec3 instAnchorWorld = vec3( 0.0 );
         #ifdef USE_INSTANCING
-          leafWp = instanceMatrix * leafWp;
+          mvPosition = instanceMatrix * mvPosition;
+          instAnchorWorld = ( modelMatrix * vec4( instanceMatrix[3].xyz, 1.0 ) ).xyz;
         #endif
-        vLeafWorldPos = ( modelMatrix * leafWp ).xyz;`,
+        vec4 worldPos4 = modelMatrix * mvPosition;
+        // Phase-locked parent twig wind displacement evaluated at exact petiole attachment anchor!
+        worldPos4.xyz += computeTwigWind( instAnchorWorld, aLeafWindSun.y, uTime, uWindStrength );
+        vLeafWorldPos = worldPos4.xyz;
+        mvPosition = viewMatrix * worldPos4;
+        gl_Position = projectionMatrix * mvPosition;`,
       );
 
     shader.fragmentShader = shader.fragmentShader
@@ -599,83 +838,246 @@ export function createBonsaiTreeSystem(
         '#include <common>',
         `#include <common>
         uniform sampler2D uAutumnMap;
+        uniform sampler2D uTransMap;
         uniform vec3 uSunDir;
         uniform vec3 uSunColor;
         uniform float uWetness;
+        varying vec2 vLeafData;
         varying float vAutumnMix;
         varying float vSpringTint;
         varying float vCanopyAO;
+        varying float vSunExposure;
+        varying float vPhase;
         varying vec3 vCanopyViewNormal;
-        varying vec3 vLeafWorldPos;`,
-      )
-      .replace(
-        '#include <normal_fragment_begin>',
-        `#include <normal_fragment_begin>
-        // AAA Normal Transfer: blend 68% smooth canopy-volume normal + 32% curved leaf normal
-        // Eliminates harsh flat-card lighting seams and creates lush volumetric maple cloud pads!
-        normal = normalize( mix( normal, normalize( vCanopyViewNormal ), 0.68 ) );`,
+        varying vec3 vLeafWorldPos;
+
+        // Cellular hash for hydrophobic rain/watering micro-dew beads on upper leaf cuticle
+        float leafHash21(vec2 p) {
+          p = fract(p * vec2(123.34, 456.21));
+          p += dot(p, p + 45.32);
+          return fract(p.x * p.y);
+        }`,
       )
       .replace(
         '#include <map_fragment>',
-        `#ifdef USE_MAP
-          vec4 greenTexel = texture2D( map, vMapUv );
-          vec4 autumnTexel = texture2D( uAutumnMap, vMapUv );
-          vec4 blendedLeaf = mix( greenTexel, autumnTexel, smoothstep(0.05, 0.95, vAutumnMix) );
-          // Fresh luminous spring lime-chartreuse & delicate coral tip blush
-          vec3 springFresh = blendedLeaf.rgb * vec3(1.16, 1.18, 0.82) + vec3(0.05, 0.02, 0.0) * vMapUv.y;
-          blendedLeaf.rgb = mix( blendedLeaf.rgb, springFresh, vSpringTint );
-          if (vAutumnMix < 0.5) blendedLeaf.a = greenTexel.a;
-          else blendedLeaf.a = autumnTexel.a;
+        `float veinDensity = 0.0;
+        float marginTipField = 0.0;
+        float cuticleVar = 0.5;
+        float dewGlint = 0.0;
+        #ifdef USE_MAP
+          if (vLeafData.x > 0.15) {
+            // --- 3D Tapered Crimson Acer palmatum Petiole (Leaf Stalk) ---
+            vec3 petioleRuby = mix(vec3(0.28, 0.075, 0.055), vec3(0.52, 0.11, 0.08), smoothstep(0.2, 0.9, vSunExposure));
+            petioleRuby = mix(petioleRuby, vec3(0.42, 0.06, 0.045), vAutumnMix * 0.6);
+            // Subtle olive-green transition right at the swollen twig pulvinus collar in spring/summer
+            petioleRuby = mix(petioleRuby, vec3(0.28, 0.30, 0.14), smoothstep(0.75, 1.0, vLeafData.x) * (1.0 - vAutumnMix) * 0.45);
+            diffuseColor = vec4(petioleRuby, 1.0);
+            veinDensity = 0.72;
+          } else {
+            // --- Biophysical PROSPECT-Inspired 7-Lobed Palmate Lamina ---
+            vec4 greenTexel = texture2D( map, vMapUv );
+            vec4 autumnTexel = texture2D( uAutumnMap, vMapUv );
+            vec3 opt = texture2D( uTransMap, vMapUv ).rgb;
+            veinDensity = opt.r;
+            marginTipField = opt.g;
+            cuticleVar = opt.b;
 
-          // Rich colored interior canopy Ambient Occlusion (deep emerald/crimson core, luminous outer crown!)
-          vec3 aoCoreColor = mix( vec3(0.36, 0.46, 0.28), vec3(0.46, 0.14, 0.10), vAutumnMix );
-          vec3 canopyAOCol = mix( aoCoreColor, vec3(1.06), smoothstep(0.35, 1.0, vCanopyAO) );
-          blendedLeaf.rgb *= canopyAOCol;
+            // Rich deep Kyoto summer emerald chlorophyll (prevents washed-out pastel green under bright sky IBL)
+            vec3 richSummerGreen = pow(max(greenTexel.rgb, vec3(0.001)), vec3(1.16, 1.06, 1.22)) * vec3(0.86, 0.96, 0.78);
 
-          diffuseColor *= blendedLeaf;
+            // 1. Two-Stage Spatial Biophysical Autumn Senescence (Chlorophyll -> Carotenoid Gold -> Anthocyanin Crimson!)
+            // Eliminates muddy brown RGB mid-blends: outer lobe tips & serrated margins turn vibrant saffron-gold first,
+            // then blaze into Kyoto momiji scarlet-crimson on sun-exposed crown pads!
+            float spatialDelay = (1.0 - marginTipField) * 0.34 + veinDensity * 0.14;
+            float localAutumn = clamp(vAutumnMix * 1.46 - spatialDelay, 0.0, 1.0);
+
+            // Linear-space calibrated jewel-toned Carotenoid Saffron-Gold & Kyoto Momiji Anthocyanin Ruby-Crimson!
+            vec3 stageGold = vec3(
+              autumnTexel.r * 0.92,
+              max(autumnTexel.g * 0.68, autumnTexel.r * 0.24),
+              autumnTexel.b * 0.06
+            );
+            vec3 stageCrimson = vec3(
+              autumnTexel.r * 0.86,
+              autumnTexel.g * 0.11,
+              autumnTexel.b * 0.07
+            );
+            // Sun-drenched outer crown blazes deep Kyoto momiji scarlet-vermilion; shaded inner leaves glow rich golden-amber!
+            vec3 peakMomiji = mix(stageGold, stageCrimson, smoothstep(0.12, 0.64, vSunExposure));
+
+            vec3 laminaCol;
+            if (localAutumn < 0.46) {
+              laminaCol = mix(richSummerGreen, stageGold, smoothstep(0.0, 0.46, localAutumn));
+            } else {
+              laminaCol = mix(stageGold, peakMomiji, smoothstep(0.46, 1.0, localAutumn));
+            }
+
+            // 2. Spring Shinryoku / Deshojo Flush: tender luminous chartreuse-lime + delicate coral-red margin & tooth blush!
+            if (vSpringTint > 0.001) {
+              vec3 springChartreuse = greenTexel.rgb * vec3(1.24, 1.26, 0.72);
+              vec3 coralMargin = vec3(0.68, 0.19, 0.11);
+              float blushMask = smoothstep(0.46, 0.96, marginTipField) * (1.0 - veinDensity * 0.65);
+              vec3 springLeaf = mix(springChartreuse, coralMargin, blushMask * 0.56 * vSpringTint);
+              laminaCol = mix(laminaCol, springLeaf, vSpringTint);
+            }
+
+            // 3. Adaxial (waxy upper cuticle) vs. Abaxial (matte glaucous underside) botanical differentiation!
+            if (!gl_FrontFacing) {
+              vec3 glaucousUnder = mix(laminaCol, vec3(dot(laminaCol, vec3(0.3, 0.58, 0.12))) + vec3(0.05, 0.07, 0.05), 0.34);
+              // Protruding underside veins appear crisply lighter
+              glaucousUnder = mix(glaucousUnder, glaucousUnder * 1.22 + vec3(0.03), veinDensity * 0.55);
+              laminaCol = glaucousUnder;
+            }
+
+            // 4. Rich colored interior canopy Ambient Occlusion (deep jade/burgundy core, luminous outer crown)
+            vec3 aoCoreColor = mix(vec3(0.40, 0.52, 0.32), vec3(0.48, 0.15, 0.10), localAutumn);
+            vec3 canopyAOCol = mix(aoCoreColor, vec3(1.05), smoothstep(0.34, 1.0, vCanopyAO));
+            laminaCol *= canopyAOCol;
+
+            // 5. Hydrophobic Rain / Watering Micro-Dew Beads on Adaxial Surface
+            if (uWetness > 0.04 && gl_FrontFacing) {
+              vec2 dewGrid = vMapUv * 34.0 + vec2(vPhase * 3.7, vPhase * 2.1);
+              vec2 cellId = floor(dewGrid);
+              vec2 cellUv = fract(dewGrid) - 0.5;
+              float rnd = leafHash21(cellId);
+              if (rnd > 1.0 - uWetness * 0.42) {
+                vec2 jitterOff = (vec2(rnd, fract(rnd * 17.3)) - 0.5) * 0.42;
+                float dist = length(cellUv - jitterOff);
+                float dropR = 0.14 + fract(rnd * 31.7) * 0.11;
+                dewGlint = smoothstep(dropR, dropR * 0.25, dist);
+              }
+            }
+
+            diffuseColor = vec4(laminaCol, greenTexel.a);
+          }
         #endif`,
+      )
+      .replace(
+        '#include <normal_fragment_maps>',
+        `#include <normal_fragment_maps>
+        if (vLeafData.x <= 0.15) {
+          // Invert fine venation relief on abaxial underside so vascular ribs physically protrude!
+          if (!gl_FrontFacing) {
+            normal = normalize( mix( nonPerturbedNormal, 2.0 * nonPerturbedNormal - normal, 1.15 ) );
+          }
+          // Subtle 24% volumetric crown-pad normal blend keeps cloud pads cohesive WITHOUT washing out 3D lobe pleats & veins!
+          vec3 crownN = gl_FrontFacing ? vCanopyViewNormal : -vCanopyViewNormal;
+          normal = normalize( mix( normal, normalize( crownN ), 0.24 ) );
+        }`,
       )
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
-        // Subtle waxy maple leaf cuticle specular sheen, enhanced organically during Portland rain!
-        roughnessFactor = mix(0.48, 0.24, uWetness * 0.85);`,
+        if (vLeafData.x > 0.15) {
+          // Smooth lacquered crimson petiole
+          roughnessFactor = mix(0.42, 0.22, uWetness);
+        } else if (gl_FrontFacing) {
+          // Satin adaxial epicuticular sheen (prevents overcast sky washout while keeping micro-dew beads glassy!)
+          float baseR = 0.54 + (cuticleVar - 0.5) * 0.10 + veinDensity * 0.10;
+          roughnessFactor = mix(baseR, 0.36, uWetness * 0.72);
+          roughnessFactor = mix(roughnessFactor, 0.05, dewGlint);
+        } else {
+          // Matte micro-papillose abaxial underside
+          roughnessFactor = mix(0.72, 0.48, uWetness * 0.6);
+        }`,
       )
       .replace(
         '#include <lights_fragment_end>',
         `#include <lights_fragment_end>
-        // Frostbite Thickness-Modulated Subsurface Translucency (thin lamina glows warmly, thicker veins stay crisp!)
+        // SIGGRAPH Thin-Slab Subsurface Transmission with Vascular Vein Shadowing:
+        // Thin inter-veinal mesophyll glows like stained glass when backlit, while thick vascular veins remain dark & crisp!
         vec3 leafViewDir = normalize(cameraPosition - vLeafWorldPos);
         vec3 sunDirN = normalize(uSunDir);
-        float backLight = pow(clamp(dot(leafViewDir, -sunDirN), 0.0, 1.0), 2.8);
-        float wrapLight = clamp(dot(sunDirN, vec3(0.0, 1.0, 0.0)) * 0.55 + 0.45, 0.15, 1.0);
-        // Estimate membrane thinness from color brightness & tip proximity (midribs/petioles are darker -> thicker)
-        float laminaLuma = dot(diffuseColor.rgb, vec3(0.3, 0.6, 0.1));
-        float translucency = smoothstep(0.08, 0.48, laminaLuma) * (0.45 + 0.55 * vCanopyAO);
-        vec3 sssTint = mix(vec3(0.48, 0.78, 0.12), vec3(1.0, 0.32, 0.06), vAutumnMix);
-        reflectedLight.directDiffuse += diffuseColor.rgb * sssTint * uSunColor * (0.16 + backLight * 0.68) * wrapLight * translucency;`,
+        vec3 sunViewDir = normalize((viewMatrix * vec4(sunDirN, 0.0)).xyz);
+        float forwardScatter = pow(clamp(dot(leafViewDir, -sunDirN), 0.0, 1.0), 2.5);
+        float diffuseTransmit = clamp(dot(normal, -sunViewDir), 0.0, 1.0) * 0.45 + 0.15;
+        float vascularBlock = 1.0 - veinDensity * 0.78;
+        float sssMask = vascularBlock * (0.38 + 0.62 * vCanopyAO) * (vLeafData.x > 0.15 ? 0.35 : 1.0);
+        vec3 sssTint = mix(vec3(0.56, 0.88, 0.14), vec3(1.05, 0.36, 0.06), vAutumnMix);
+        reflectedLight.directDiffuse += diffuseColor.rgb * sssTint * uSunColor * (diffuseTransmit * 0.28 + forwardScatter * 0.82) * sssMask;`,
+      );
+  };
+
+  // Wind-Synced Alpha-Tested Custom Depth Material so 7-lobed maple leaves & 3D petioles cast razor-sharp fluttering shadows!
+  const leafDepthMat = new THREE.MeshDepthMaterial({
+    depthPacking: THREE.RGBADepthPacking,
+    map: leafTex.greenMap,
+    alphaTest: 0.42,
+    side: THREE.DoubleSide,
+  });
+  leafDepthMat.onBeforeCompile = (shader) => {
+    shader.uniforms.uTime = leafUniforms.uTime;
+    shader.uniforms.uWindStrength = leafUniforms.uWindStrength;
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        attribute vec2 aLeafData;
+        attribute vec4 aLeafParams;
+        attribute vec2 aLeafWindSun;
+        uniform float uTime;
+        uniform float uWindStrength;
+        varying float vDepthPetiole;
+        ${SHARED_TWIG_WIND_GLSL}`,
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        vDepthPetiole = aLeafData.x;
+        ${LEAF_DEFORM_VERTEX_GLSL}`,
+      )
+      .replace(
+        '#include <project_vertex>',
+        `vec4 mvPosition = vec4( transformed, 1.0 );
+        vec3 instAnchorWorld = vec3( 0.0 );
+        #ifdef USE_INSTANCING
+          mvPosition = instanceMatrix * mvPosition;
+          instAnchorWorld = ( modelMatrix * vec4( instanceMatrix[3].xyz, 1.0 ) ).xyz;
+        #endif
+        vec4 worldPos4 = modelMatrix * mvPosition;
+        worldPos4.xyz += computeTwigWind( instAnchorWorld, aLeafWindSun.y, uTime, uWindStrength );
+        mvPosition = viewMatrix * worldPos4;
+        gl_Position = projectionMatrix * mvPosition;`,
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying float vDepthPetiole;`,
+      )
+      .replace(
+        '#include <map_fragment>',
+        `#ifdef USE_MAP
+          if (vDepthPetiole > 0.15) {
+            diffuseColor.a = 1.0;
+          } else {
+            diffuseColor *= texture2D( map, vMapUv );
+          }
+        #endif`,
       );
   };
 
   const leafMesh = new THREE.InstancedMesh(leafGeo, leafMat, maxLeafInstances);
+  leafMesh.customDepthMaterial = leafDepthMat;
   leafMesh.castShadow = true;
   leafMesh.receiveShadow = true;
   leafMesh.frustumCulled = false;
   leafMesh.userData.skipAO = true;
   group.add(leafMesh);
 
-  // Leaf anchor descriptors rebuilt whenever tree topology changes
+  // Opposite-decussate botanical leaf anchor descriptors
   interface LeafSlot {
     nodeId: number;
-    t: number;
-    localOffset: THREE.Vector3;
-    baseEuler: THREE.Euler;
+    /** Exact attachment position on the twig surface (world/group space) */
+    anchorPos: THREE.Vector3;
+    /** Phototropically oriented quaternion (+Z along petiole/midrib, +Y adaxial upper face) */
+    orientation: THREE.Quaternion;
     baseScale: number;
     sunExposure: number;
     canopyAO: number;
     canopyNormal: THREE.Vector3;
+    twigFlex: number;
     seed: number;
-    droppedInAutumn: boolean;
     colorJitter: THREE.Color;
   }
   let leafSlots: LeafSlot[] = [];
@@ -716,7 +1118,27 @@ export function createBonsaiTreeSystem(
     return out;
   }
 
-  /** Computes exact world transforms & smooth Hermite curve points for all tree nodes */
+  /** Helper to interpolate smoothly along a polyline of curve points */
+  function samplePolyline(pts: THREE.Vector3[], t: number, outPos?: THREE.Vector3): THREE.Vector3 {
+    const target = outPos ?? new THREE.Vector3();
+    if (pts.length === 0) return target.set(0, 0, 0);
+    if (pts.length === 1) return target.copy(pts[0]);
+    const clamped = Math.max(0, Math.min(1, t));
+    const fIdx = clamped * (pts.length - 1);
+    const i0 = Math.floor(fIdx);
+    const i1 = Math.min(pts.length - 1, i0 + 1);
+    return target.copy(pts[i0]).lerp(pts[i1], fIdx - i0);
+  }
+
+  function samplePolylineTangent(pts: THREE.Vector3[], t: number): THREE.Vector3 {
+    if (pts.length < 2) return new THREE.Vector3(0, 1, 0);
+    const clamped = Math.max(0, Math.min(1, t));
+    const fIdx = clamped * (pts.length - 1);
+    const i0 = Math.min(pts.length - 2, Math.floor(fIdx));
+    return pts[i0 + 1].clone().sub(pts[i0]).normalize();
+  }
+
+  /** Computes exact world transforms, smooth Bezier curves, and physical aeroelastic wind flexibility for all tree nodes */
   function computeTransforms(state: BonsaiSaveState) {
     transforms.clear();
     nodeMap.clear();
@@ -734,7 +1156,6 @@ export function createBonsaiTreeSystem(
       }
     }
 
-    // BFS from roots (parentId === null)
     const roots = state.nodes.filter((n) => n.parentId === null);
     const queue: TreeNodeData[] = [...roots];
     const up = new THREE.Vector3(0, 1, 0);
@@ -743,34 +1164,29 @@ export function createBonsaiTreeSystem(
       const node = queue.shift()!;
       let startPos: THREE.Vector3;
       let parentQuat: THREE.Quaternion;
+      let startWindFlex = 0;
 
       if (node.parentId === null) {
         startPos = new THREE.Vector3(0, soilCenterY - 0.020, 0);
         parentQuat = new THREE.Quaternion();
+        startWindFlex = 0;
       } else {
         const pt = transforms.get(node.parentId);
         if (!pt) continue;
-        // Interpolate attach point smoothly along parent's curve
-        const pts = pt.curvePoints;
-        const fIdx = Math.max(0, Math.min(pts.length - 1, node.attachT * (pts.length - 1)));
-        const i0 = Math.floor(fIdx);
-        const i1 = Math.min(pts.length - 1, i0 + 1);
-        const frac = fIdx - i0;
-        startPos = pts[i0].clone().lerp(pts[i1], frac);
+        startPos = samplePolyline(pt.curvePoints, node.attachT);
         parentQuat = pt.worldQuat.clone();
+        startWindFlex = pt.startWindFlex + (pt.endWindFlex - pt.startWindFlex) * Math.min(1, node.attachT);
       }
 
-      // Effective local orientation = baseQuat * wireBendQuat
       const localQuat = toQuat(node.baseQuat).multiply(toQuat(node.wireBendQuat));
       const worldQuat = parentQuat.clone().multiply(localQuat).normalize();
 
-      // Build smooth curved 6-point centerline between parent tangent and node direction
       const dir = up.clone().applyQuaternion(worldQuat).normalize();
       const parentDir = up.clone().applyQuaternion(parentQuat).normalize();
       const endPos = startPos.clone().addScaledVector(dir, node.length);
 
-      // Smooth organic curvature control point
-      const bendBlend = node.isRoot ? 0.2 : node.attachT > 0.92 ? 0.48 : 0.22;
+      // Organic cambium saddle emergence: lateral limbs sweep smoothly out of parent limb into horizontal bonsai arch
+      const bendBlend = node.isRoot ? 0.2 : node.attachT > 0.88 ? 0.50 : 0.28;
       const startTangent = parentDir.clone().lerp(dir, 1 - bendBlend).normalize();
       const c1 = startPos.clone().addScaledVector(startTangent, node.length * 0.42);
       const c2 = endPos.clone().addScaledVector(dir, -node.length * 0.38);
@@ -778,15 +1194,28 @@ export function createBonsaiTreeSystem(
       const curve = new THREE.CubicBezierCurve3(startPos, c1, c2, endPos);
       const curvePoints = curve.getPoints(6);
 
-      // Compute tip radius tapering smoothly toward children or fine tip
+      // Botanical tip taper: unpruned terminal shoots taper to a delicate 0.55mm maple shoot tip!
       const kids = (childrenMap.get(node.id) ?? []).filter((k) => !k.isRoot);
-      let tipRadius = node.radius * (node.isRoot ? 0.28 : 0.72);
-      if (kids.length > 0 && !node.isRoot) {
+      let tipRadius: number;
+      if (node.isRoot) {
+        tipRadius = node.radius * 0.26;
+      } else if (kids.length > 0) {
         const maxChildRad = Math.max(...kids.map((k) => k.radius));
-        tipRadius = Math.max(node.radius * 0.62, Math.min(node.radius * 0.94, maxChildRad * 1.05));
-      } else if (node.order >= 3) {
-        tipRadius = Math.max(0.0007, node.radius * 0.56);
+        tipRadius = Math.max(node.radius * 0.58, Math.min(node.radius * 0.94, maxChildRad * 1.04));
+      } else if (node.pruned) {
+        tipRadius = node.radius * 0.82;
+      } else {
+        tipRadius = Math.max(0.00052, Math.min(0.00105, node.radius * (node.order === 0 ? 0.65 : 0.46)));
       }
+
+      // Physical aeroelastic flexibility: trunk, roots, thick limbs, and ANY copper-wired segment add 0 flex
+      // so copper wire coils remain 100% flush while slender unwired distal twigs gently nod in gusts!
+      let flexGain = 0;
+      if (!node.isRoot && node.order >= 1 && !node.wire && node.radius < 0.0034) {
+        const thinness = Math.max(0, 1 - node.radius / 0.0034);
+        flexGain = thinness * thinness * (node.length / 0.032) * 0.46;
+      }
+      const endWindFlex = Math.min(1.35, startWindFlex + flexGain);
 
       transforms.set(node.id, {
         id: node.id,
@@ -798,6 +1227,8 @@ export function createBonsaiTreeSystem(
         baseRadius: node.radius,
         tipRadius,
         curvePoints,
+        startWindFlex,
+        endWindFlex,
       });
 
       const allKids = childrenMap.get(node.id);
@@ -808,45 +1239,54 @@ export function createBonsaiTreeSystem(
   }
 
   /**
-   * Builds a 100% seamless continuous organic spline tube along an entire branch chain
-   * (e.g. entire S-curve trunk or primary limb), eliminating all segment joints/steps!
-   * Uses parallel-transport (Bishop) frames for zero twist and smooth continuous bark UVs.
+   * Builds a 100% seamless continuous spline tube along an entire branch chain from collar to terminal twig tip,
+   * using parallel-transport (Bishop) frames, smooth cambium saddle collars, opposite-decussate nodal swellings,
+   * and continuous aeroelastic wind flexibility!
    */
   function buildChainGeometry(
     chain: TreeNodeData[],
     radialSegs: number,
   ): THREE.BufferGeometry {
-    const isMainTrunk = chain[0].parentId === null;
-    const isRoot = Boolean(chain[0].isRoot);
+    const firstNode = chain[0];
+    const isMainTrunk = firstNode.parentId === null;
+    const isRoot = Boolean(firstNode.isRoot);
 
-    // Collect continuous centerline waypoints and matching radii across the whole chain
     const knots: THREE.Vector3[] = [];
     const knotRadii: number[] = [];
+    const knotFlex: number[] = [];
+    const knotAgeDays: number[] = [];
 
-    const firstTf = transforms.get(chain[0].id)!;
+    const firstTf = transforms.get(firstNode.id)!;
     if (isMainTrunk) {
-      // Deep vertical subterranean rootstock anchor straight below the soil mound so even extreme 65° cascade trunk bends
-      // curve smoothly out of the moss without EVER exposing an open bottom ring or stray polygon!
       knots.push(new THREE.Vector3(0, soilCenterY - 0.056, 0));
       knotRadii.push(firstTf.baseRadius * 1.38);
+      knotFlex.push(0);
+      knotAgeDays.push(firstNode.ageDays + 60);
+
       knots.push(new THREE.Vector3(0, soilCenterY - 0.016, 0));
       knotRadii.push(firstTf.baseRadius * 1.24);
+      knotFlex.push(0);
+      knotAgeDays.push(firstNode.ageDays + 30);
     } else if (!isRoot) {
-      knots.push(firstTf.startPos.clone());
+      // Embed lateral branch root slightly inside parent centerline so cambium saddle collar welds seamlessly with zero gap!
+      const parentTf = firstNode.parentId !== null ? transforms.get(firstNode.parentId) : undefined;
+      const embedDepth = parentTf ? Math.min(parentTf.baseRadius * 0.36, firstTf.baseRadius * 0.85) : 0;
+      const outDir = firstTf.endPos.clone().sub(firstTf.startPos).normalize();
+      knots.push(firstTf.startPos.clone().addScaledVector(outDir, -embedDepth));
       knotRadii.push(firstTf.baseRadius);
+      knotFlex.push(firstTf.startWindFlex);
+      knotAgeDays.push(firstNode.ageDays);
     }
 
     for (let ci = 0; ci < chain.length; ci++) {
       const node = chain[ci];
       const tf = transforms.get(node.id)!;
       if (isRoot) {
-        // Compute pure horizontal outward direction in world XZ so trunk tilt NEVER tilts a root upward!
         const horiz = new THREE.Vector3(tf.endPos.x - tf.startPos.x, 0, tf.endPos.z - tf.startPos.z);
         if (horiz.lengthSq() < 1e-6) horiz.set(1, 0, 0);
         horiz.normalize();
         const rootLen = Math.max(0.038, node.length);
 
-        // 4-point grounded nebari buttress: emerges smoothly from trunk flare, hugs moss, then dives DEEP underground!
         const p0 = new THREE.Vector3(tf.startPos.x, soilCenterY + 0.004, tf.startPos.z);
         const p1 = p0.clone().addScaledVector(horiz, rootLen * 0.36);
         p1.y = soilCenterY - 0.003;
@@ -857,26 +1297,29 @@ export function createBonsaiTreeSystem(
 
         knots.push(p0, p1, p2, p3);
         knotRadii.push(
-          tf.baseRadius * 1.06,
+          tf.baseRadius * 1.08,
           tf.baseRadius * 0.74,
           tf.baseRadius * 0.44,
           tf.baseRadius * 0.18,
         );
+        knotFlex.push(0, 0, 0, 0);
+        knotAgeDays.push(node.ageDays, node.ageDays, node.ageDays, node.ageDays);
       } else {
         knots.push(tf.endPos.clone());
-        // Smooth continuous radius across chain joints!
         const nextNode = chain[ci + 1];
         const nextR = nextNode ? transforms.get(nextNode.id)!.baseRadius : tf.tipRadius;
         knotRadii.push(nextNode ? (tf.tipRadius + nextR) * 0.5 : tf.tipRadius);
+        knotFlex.push(tf.endWindFlex);
+        knotAgeDays.push(nextNode ? (node.ageDays + nextNode.ageDays) * 0.5 : Math.max(25, node.ageDays - 25));
       }
     }
 
     const curve = new THREE.CatmullRomCurve3(knots, false, 'centripetal', 0.5);
     const totalLen = Math.max(0.01, curve.getLength());
-    const samplesPerSeg = isMainTrunk ? 10 : isRoot ? 8 : 7;
+    const samplesPerSeg = isMainTrunk ? 10 : isRoot ? 8 : 8;
     const totalSteps = Math.max(8, chain.length * samplesPerSeg);
 
-    // Write smooth chain sub-curve points back onto each node's transform so copper wire hugs bark 100%!
+    // Write smoothed spline sub-curves & continuous flex back onto each node's transform so copper wire & petioles hug 100%!
     if (!isRoot) {
       const knotOffset = isMainTrunk ? 1 : 0;
       const segTotal = Math.max(1, knots.length - 1);
@@ -892,15 +1335,13 @@ export function createBonsaiTreeSystem(
         tf.startPos.copy(subPts[0]);
         tf.midPos.copy(subPts[3]);
         tf.endPos.copy(subPts[6]);
-        // Match radii seamlessly at joints
-        const rStart = knotRadii[ci + knotOffset];
-        const rEnd = knotRadii[ci + 1 + knotOffset];
-        tf.baseRadius = rStart;
-        tf.tipRadius = rEnd;
+        tf.baseRadius = knotRadii[ci + knotOffset];
+        tf.tipRadius = knotRadii[ci + 1 + knotOffset];
+        tf.startWindFlex = knotFlex[ci + knotOffset];
+        tf.endWindFlex = knotFlex[ci + 1 + knotOffset];
       }
     }
 
-    // Parallel-transport (Bishop) frames along the spline — completely twist-free!
     const points: THREE.Vector3[] = [];
     const tangents: THREE.Vector3[] = [];
     for (let i = 0; i <= totalSteps; i++) {
@@ -917,15 +1358,11 @@ export function createBonsaiTreeSystem(
     const positions: number[] = [];
     const uvs: number[] = [];
     const barkData: number[] = [];
+    const windFlexData: number[] = [];
     const indices: number[] = [];
 
     let accumDist = 0;
-    const seed = chain[0].seed;
-    const baseOrder = chain[0].order;
-    // Age-driven bark maturation: young saplings start smooth olive-russet/taupe and develop mature gnarled silvery bark over years!
-    const ageMaturity = Math.min(1.0, Math.max(0.18, (chain[0].ageDays - 60) / 850));
-    const maturityBase =
-      (isMainTrunk || isRoot ? 1.0 : Math.max(0.0, 1.0 - (baseOrder - 0.35) * 0.32)) * ageMaturity;
+    const seed = firstNode.seed;
 
     for (let i = 0; i <= totalSteps; i++) {
       const u = i / totalSteps;
@@ -946,35 +1383,48 @@ export function createBonsaiTreeSystem(
         }
       }
 
-      // Smooth Catmull/linear radius interpolation along knotRadii
       const fKnot = u * (knotRadii.length - 1);
       const k0 = Math.min(knotRadii.length - 1, Math.floor(fKnot));
       const k1 = Math.min(knotRadii.length - 1, k0 + 1);
       const frac = fKnot - k0;
       const smoothFrac = frac * frac * (3 - 2 * frac);
-      let r = knotRadii[k0] * (1 - smoothFrac) + knotRadii[k1] * smoothFrac;
 
-      // Graceful sculptural root-flare buttress at the base of the trunk (nebari!)
+      let r = knotRadii[k0] * (1 - smoothFrac) + knotRadii[k1] * smoothFrac;
+      const localFlex = knotFlex[k0] * (1 - frac) + knotFlex[k1] * frac;
+      const localAge = knotAgeDays[k0] * (1 - frac) + knotAgeDays[k1] * frac;
+
+      // Botanical bark maturity driven primarily by radial girth:
+      // Fine shoots (< 2.6mm) retain smooth coral-crimson / russet-olive Acer palmatum epidermis;
+      // thickening primary limbs & trunk (> 3.5mm) cork organically into silvery-taupe furrowed bark!
+      const radMaturity = smoothstep(0.0012, 0.0052, r);
+      const ageMaturity = smoothstep(90, 950, localAge);
+      const maturity = isRoot
+        ? Math.max(0.68, ageMaturity)
+        : Math.max(0, Math.min(1, radMaturity * 0.80 + ageMaturity * 0.20 + (isMainTrunk ? 0.16 : -0.06)));
+
+      // Sculptural root-flare nebari buttress OR organic elliptical cambium branch-collar flare at parent bark saddle!
       if (isMainTrunk && u < 0.28) {
         const flare = Math.pow(1 - u / 0.28, 2.0);
-        r *= 1 + flare * 0.28;
-      } else if (!isMainTrunk && !isRoot && u < 0.14) {
-        // Subtle organic branch collar flare into parent limb
-        const collar = Math.pow(1 - u / 0.14, 2.0);
-        r *= 1 + collar * 0.22;
+        r *= 1 + flare * 0.30;
+      } else if (!isMainTrunk && !isRoot && accumDist < 0.012) {
+        const collarT = 1 - accumDist / 0.012;
+        r *= 1 + collarT * collarT * 0.34;
+      }
+
+      // Opposite-decussate nodal ring swelling on slender young Acer palmatum shoots (~every 18mm)
+      let nodalWave = 0;
+      if (!isMainTrunk && !isRoot && r < 0.0028) {
+        const nodePulse = Math.pow(Math.max(0, Math.cos((accumDist / 0.0185) * Math.PI * 2)), 10);
+        nodalWave = nodePulse * (1 - maturity * 0.75);
+        r *= 1 + nodalWave * 0.13;
       }
 
       const center = points[i];
-      const vCoord = accumDist / Math.max(0.032, knotRadii[0] * 4.8);
+      const vCoord = accumDist / Math.max(0.030, knotRadii[0] * 4.8);
 
-      // AAA Vertex-Baked Bark Masks:
-      // 1) Branch junction socket AO (darkens tight branch crotch collar cleanly)
-      const junctionAO = !isMainTrunk && !isRoot && u < 0.16 ? 0.35 + (u / 0.16) * 0.65 : 1.0;
-      // 2) Root proximity [0..1] for damp soil darkening & Height-Lerp creeping moss up the nebari
+      const junctionAO = !isMainTrunk && !isRoot && accumDist < 0.010 ? 0.55 + (accumDist / 0.010) * 0.45 : 1.0;
       const heightAboveSoil = center.y - soilCenterY;
       const rootProx = Math.max(0, Math.min(1, 1 - (heightAboveSoil + 0.004) / 0.030));
-      // 3) Botanical Acer palmatum bark maturity (mature trunk -> olive-russet smooth young twigs)
-      const maturity = Math.max(0, Math.min(1, maturityBase * (1 - u * (isMainTrunk ? 0.22 : 0.38))));
 
       for (let j = 0; j <= radialSegs; j++) {
         const ju = j / radialSegs;
@@ -987,8 +1437,7 @@ export function createBonsaiTreeSystem(
           const fluteStrength = (1 - u / 0.28) * 0.18;
           localR *= 1 + Math.sin(theta * 5 + 0.4) * fluteStrength;
         }
-        // AAA Silhouette Bark Micro-Displacement (organic gnarled bark ridge contour on trunk & primary limbs!)
-        const ridge1 = Math.sin(theta * 3 + accumDist * 28 + seed) * 0.028;
+        const ridge1 = Math.sin(theta * 3 + accumDist * 28 + seed) * (0.010 + 0.022 * maturity);
         const ridge2 = Math.cos(theta * 7 - accumDist * 55 + seed * 1.7) * 0.014 * maturity;
         const ridge3 = Math.sin(theta * 11 + accumDist * 95 + seed * 2.3) * 0.008 * maturity;
         localR *= 1 + ridge1 + ridge2 + ridge3;
@@ -999,7 +1448,8 @@ export function createBonsaiTreeSystem(
           center.z + (N.z * cos + B.z * sin) * localR,
         );
         uvs.push(ju, vCoord);
-        barkData.push(junctionAO, rootProx, maturity, 0.5 + (ridge1 + ridge2) * 8);
+        barkData.push(junctionAO, rootProx, maturity, nodalWave);
+        windFlexData.push(localFlex);
       }
     }
 
@@ -1010,28 +1460,31 @@ export function createBonsaiTreeSystem(
         const b = a + 1;
         const c = (i + 1) * stride + j;
         const d = c + 1;
-        // Outward-facing CCW winding: (b-a) x (c-a) = (+B) x (+T) = +N (outward)
         indices.push(a, b, c);
         indices.push(b, d, c);
       }
     }
 
-    // Close bottom ring cleanly so an extreme bend can never reveal an open hollow tube
+    // Close bottom ring cleanly
     const botCenterIdx = positions.length / 3;
     const botPt = points[0];
     positions.push(botPt.x, botPt.y, botPt.z);
     uvs.push(0.5, 0.0);
-    barkData.push(0.4, 1.0, maturityBase, 0.5);
+    barkData.push(0.7, 1.0, 0.8, 0.0);
+    windFlexData.push(knotFlex[0]);
     for (let j = 0; j < radialSegs; j++) {
       indices.push(j + 1, j, botCenterIdx);
     }
 
-    // Close branch tip cleanly with outward (+T) normal
+    // Close branch tip cleanly (gently rounded apex when unpruned)
     const capCenterIdx = positions.length / 3;
-    const tipPt = points[totalSteps];
+    const lastNode = chain[chain.length - 1];
+    const tipOffset = lastNode.pruned ? 0.0 : knotRadii[knotRadii.length - 1] * 0.85;
+    const tipPt = points[totalSteps].clone().addScaledVector(tangents[totalSteps], tipOffset);
     positions.push(tipPt.x, tipPt.y, tipPt.z);
     uvs.push(0.5, totalLen * 10);
-    barkData.push(1.0, 0.0, maturityBase * 0.65, 0.5);
+    barkData.push(1.0, 0.0, 0.2, 0.0);
+    windFlexData.push(knotFlex[knotFlex.length - 1]);
     const lastRingStart = totalSteps * stride;
     for (let j = 0; j < radialSegs; j++) {
       indices.push(lastRingStart + j, lastRingStart + j + 1, capCenterIdx);
@@ -1041,6 +1494,7 @@ export function createBonsaiTreeSystem(
     geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
     geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
     geo.setAttribute('aBarkData', new THREE.Float32BufferAttribute(barkData, 4));
+    geo.setAttribute('aWindFlex', new THREE.Float32BufferAttribute(windFlexData, 1));
     geo.setIndex(indices);
     geo.computeVertexNormals();
     return geo;
@@ -1052,7 +1506,12 @@ export function createBonsaiTreeSystem(
       g.remove(child);
       if (child instanceof THREE.Mesh) {
         child.geometry.dispose();
-        if (child.material !== barkMat && child.material !== hitMat && child.material !== budMat && child.material !== sapwoodMat) {
+        if (
+          child.material !== barkMat &&
+          child.material !== hitMat &&
+          child.material !== budMat &&
+          child.material !== sapwoodMat
+        ) {
           if (Array.isArray(child.material)) child.material.forEach((m) => m.dispose());
           else child.material.dispose();
         }
@@ -1060,7 +1519,40 @@ export function createBonsaiTreeSystem(
     }
   }
 
-  /** Rebuilds the complete 3D wood skeleton, cut scars, winter buds, hit proxies, and leaf anchor layout */
+  /**
+   * Computes a phototropically & plagiotropically balanced 3D orientation for a single maple leaf + petiole:
+   * - +Z points outward along the petiole & central lobe direction
+   * - +Y points skyward (with subtle outward shingle tilt so leaves fan into horizontal bonsai cloud pads!)
+   */
+  function buildLeafMosaicQuaternion(
+    petioleDir: THREE.Vector3,
+    outwardCrownDir: THREE.Vector3,
+    rollJitter: number,
+  ): THREE.Quaternion {
+    const zAxis = petioleDir.clone().normalize();
+    // Desired upper cuticle normal: mostly skyward (+Y) tilted ~22% outward toward sunlight so rain sheds & pads layer cleanly
+    const desiredUp = new THREE.Vector3(
+      outwardCrownDir.x * 0.24,
+      0.96,
+      outwardCrownDir.z * 0.24,
+    ).normalize();
+
+    let xAxis = new THREE.Vector3().crossVectors(desiredUp, zAxis);
+    if (xAxis.lengthSq() < 1e-5) {
+      xAxis.set(1, 0, 0).cross(zAxis);
+    }
+    xAxis.normalize();
+    const yAxis = new THREE.Vector3().crossVectors(zAxis, xAxis).normalize();
+
+    const basis = new THREE.Matrix4().makeBasis(xAxis, yAxis, zAxis);
+    const q = new THREE.Quaternion().setFromRotationMatrix(basis);
+    if (Math.abs(rollJitter) > 1e-4) {
+      q.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), rollJitter));
+    }
+    return q.normalize();
+  }
+
+  /** Rebuilds complete 3D wood skeleton, cut scars, paired ruby winter buds, hit proxies, and opposite-decussate 3D leaves */
   function rebuildGeometry(state: BonsaiSaveState, seasonInfo: SeasonInfo) {
     computeTransforms(state);
 
@@ -1070,49 +1562,51 @@ export function createBonsaiTreeSystem(
     clearGroup(hitGroup);
     hitMeshes.clear();
 
-    // Merge all continuous smooth bark chains into one draw call for buttery 60fps shadows & rendering!
     const allPos: number[] = [];
     const allNorm: number[] = [];
     const allUv: number[] = [];
     const allBarkData: number[] = [];
+    const allWindFlex: number[] = [];
     const allIdx: number[] = [];
     let vertBase = 0;
 
-    // Partition tree into continuous chains (continuation child with attachT >= 0.92 & largest radius continues chain!)
+    // Partition tree into continuous chains: allow terminal continuation child (attachT >= 0.88) across order -> order+1
+    // so every primary limb flows seamlessly all the way to its finest coral-barked terminal shoot tip!
     const continuedBy = new Map<number, number>();
     const isContinuation = new Set<number>();
     for (const node of state.nodes) {
       if (node.isRoot) continue;
       const kids = (childrenMap.get(node.id) ?? []).filter(
-        (k) => !k.isRoot && k.attachT >= 0.92 && k.order === node.order,
+        (k) =>
+          !k.isRoot &&
+          k.attachT >= 0.88 &&
+          (node.order === 0 ? k.order === 0 : k.order <= node.order + 1),
       );
       if (kids.length > 0) {
-        kids.sort((a, b) => b.radius - a.radius);
+        // Prefer same-order continuation first, then thickest terminal child
+        kids.sort((a, b) => {
+          if ((a.order === node.order) !== (b.order === node.order)) {
+            return a.order === node.order ? -1 : 1;
+          }
+          return b.radius - a.radius;
+        });
         continuedBy.set(node.id, kids[0].id);
         isContinuation.add(kids[0].id);
       }
     }
 
-    // Build chains in ascending order (0=trunk -> 1=primary -> 2=secondary -> 3=twig -> roots)
-    // so every lateral child attaches cleanly to its parent's FINAL smoothed centerline spline!
     const chainStarts = state.nodes
       .filter((n) => !isContinuation.has(n.id) && transforms.has(n.id))
       .sort((a, b) => (a.isRoot ? 99 : a.order) - (b.isRoot ? 99 : b.order));
 
     for (const node of chainStarts) {
-      // Snap lateral child startPos cleanly onto its parent's final smoothed centerline (zero gap or offset!)
       if (node.parentId !== null) {
         const parentTf = transforms.get(node.parentId);
         const selfTf = transforms.get(node.id);
         if (parentTf && selfTf && parentTf.curvePoints.length >= 2) {
-          const pts = parentTf.curvePoints;
-          const fIdx = Math.max(0, Math.min(pts.length - 1, node.attachT * (pts.length - 1)));
-          const i0 = Math.floor(fIdx);
-          const i1 = Math.min(pts.length - 1, i0 + 1);
-          const snappedStart = pts[i0].clone().lerp(pts[i1], fIdx - i0);
+          const snappedStart = samplePolyline(parentTf.curvePoints, node.attachT);
           const delta = snappedStart.clone().sub(selfTf.startPos);
           if (delta.lengthSq() > 1e-9) {
-            // Shift this subtree's cached points cleanly so connected children stay attached
             const shiftIds = getDescendantIds(node.id);
             for (const sid of shiftIds) {
               const stf = transforms.get(sid);
@@ -1136,13 +1630,14 @@ export function createBonsaiTreeSystem(
         cur = nextNode;
       }
 
-      const radSegs = node.order === 0 ? 22 : node.isRoot ? 12 : node.order === 1 ? 14 : 9;
+      const radSegs = node.order === 0 ? 22 : node.isRoot ? 12 : node.order === 1 ? 14 : 10;
       const chainGeo = buildChainGeometry(chain, radSegs);
 
       const p = chainGeo.attributes.position;
       const n = chainGeo.attributes.normal;
       const uv = chainGeo.attributes.uv;
       const bd = chainGeo.attributes.aBarkData;
+      const wf = chainGeo.attributes.aWindFlex;
       const idx = chainGeo.index!;
 
       for (let i = 0; i < p.count; i++) {
@@ -1150,6 +1645,7 @@ export function createBonsaiTreeSystem(
         allNorm.push(n.getX(i), n.getY(i), n.getZ(i));
         allUv.push(uv.getX(i), uv.getY(i));
         allBarkData.push(bd.getX(i), bd.getY(i), bd.getZ(i), bd.getW(i));
+        allWindFlex.push(wf.getX(i));
       }
       for (let i = 0; i < idx.count; i++) {
         allIdx.push(idx.getX(i) + vertBase);
@@ -1158,24 +1654,34 @@ export function createBonsaiTreeSystem(
       chainGeo.dispose();
     }
 
-    // Delicate realistic ovoid Japanese Maple dormant buds (subtle burgundy-brown)
-    const budGeo = new THREE.SphereGeometry(0.0012, 6, 5);
-    budGeo.scale(0.75, 1.55, 0.75);
-    budGeo.translate(0, 0.0014, 0);
+    // Instanced paired ruby-crimson Acer palmatum terminal buds (synced with twig wind!)
+    interface BudPlacement {
+      pos: THREE.Vector3;
+      quat: THREE.Quaternion;
+      scale: number;
+      flex: number;
+      anchor: THREE.Vector3;
+    }
+    const budPlacements: BudPlacement[] = [];
 
-    // Build hit proxies, cut scars, and winter buds using updated smooth spline transforms
     for (const node of state.nodes) {
       const tf = transforms.get(node.id);
       if (!tf) continue;
 
-      // Raycast hit cylinder (generous radius on slender sapling segments so grabbing & bending feels effortless!)
       if (!node.isRoot) {
-        const hitR = node.parentId === null
-          ? Math.max(0.018, tf.baseRadius * 1.85)
-          : Math.max(0.0085, tf.baseRadius * 1.9);
+        const hitR =
+          node.parentId === null
+            ? Math.max(0.018, tf.baseRadius * 1.85)
+            : Math.max(0.0085, tf.baseRadius * 1.9);
         const segVec = tf.endPos.clone().sub(tf.startPos);
         const segLen = Math.max(0.008, segVec.length());
-        const hGeo = new THREE.CylinderGeometry(hitR * 0.85, hitR * (node.parentId === null ? 1.35 : 1.0), segLen, 7, 1);
+        const hGeo = new THREE.CylinderGeometry(
+          hitR * 0.85,
+          hitR * (node.parentId === null ? 1.35 : 1.0),
+          segLen,
+          7,
+          1,
+        );
         hGeo.translate(0, segLen / 2, 0);
         const hitMesh = new THREE.Mesh(hGeo, hitMat);
         hitMesh.position.copy(tf.startPos);
@@ -1184,7 +1690,6 @@ export function createBonsaiTreeSystem(
         hitGroup.add(hitMesh);
         hitMeshes.set(node.id, hitMesh);
 
-        // Extra wide nebari collar hit disc at the very base root so clicking anywhere on the root flare catches cleanly!
         if (node.parentId === null) {
           const collarGeo = new THREE.CylinderGeometry(0.036, 0.044, 0.024, 12, 1);
           const collarMesh = new THREE.Mesh(collarGeo, hitMat);
@@ -1194,7 +1699,6 @@ export function createBonsaiTreeSystem(
         }
       }
 
-      // Pale sapwood pruning cut scar (weathers gradually into gray callus over 65 sim days)
       if (node.pruned && !node.isRoot) {
         const heal = Math.min(1, node.cutAgeDays / 65);
         const scarMat = sapwoodMat.clone();
@@ -1208,17 +1712,55 @@ export function createBonsaiTreeSystem(
         scarGroup.add(scarMesh);
       }
 
-      // Delicate dormant terminal maple buds
+      // Authentic paired opposite ruby-burgundy terminal scale buds on ALL unpruned terminal shoots!
       const nonRootKids = (childrenMap.get(node.id) ?? []).filter((k) => !k.isRoot);
-      if (!node.isRoot && !node.pruned && nonRootKids.length === 0 && node.order >= 2) {
-        const bud = new THREE.Mesh(budGeo, budMat);
-        bud.position.copy(tf.endPos);
-        bud.quaternion.copy(tf.worldQuat);
-        budGroup.add(bud);
+      if (!node.isRoot && !node.pruned && nonRootKids.length === 0 && node.order >= 1) {
+        const tipTan = samplePolylineTangent(tf.curvePoints, 1.0);
+        const refUp = Math.abs(tipTan.y) < 0.9 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(1, 0, 0);
+        const side = new THREE.Vector3().crossVectors(tipTan, refUp).normalize();
+        // Twin opposite terminal buds characteristic of Acer palmatum!
+        for (const sgn of [-1, 1]) {
+          const budDir = tipTan.clone().addScaledVector(side, sgn * 0.34).normalize();
+          const bq = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), budDir);
+          budPlacements.push({
+            pos: tf.endPos.clone().addScaledVector(side, sgn * tf.tipRadius * 0.55),
+            quat: bq,
+            scale: 0.85 + (node.order === 1 ? 0.2 : 0),
+            flex: tf.endWindFlex,
+            anchor: tf.endPos.clone(),
+          });
+        }
       }
     }
 
-    // Ensure raycast hit cylinders have immediate up-to-date world matrices even before the next render frame!
+    if (budPlacements.length > 0) {
+      const budGeo = new THREE.SphereGeometry(0.00105, 6, 5);
+      budGeo.scale(0.68, 1.75, 0.68);
+      budGeo.translate(0, 0.0013, 0);
+      const budFlexArr = new Float32Array(budPlacements.length);
+      const budAnchorArr = new Float32Array(budPlacements.length * 3);
+      budGeo.setAttribute('aBudFlex', new THREE.InstancedBufferAttribute(budFlexArr, 1));
+      budGeo.setAttribute('aBudAnchor', new THREE.InstancedBufferAttribute(budAnchorArr, 3));
+
+      const budInst = new THREE.InstancedMesh(budGeo, budMat, budPlacements.length);
+      const bDummy = new THREE.Object3D();
+      for (let i = 0; i < budPlacements.length; i++) {
+        const bp = budPlacements[i];
+        bDummy.position.copy(bp.pos);
+        bDummy.quaternion.copy(bp.quat);
+        bDummy.scale.setScalar(bp.scale);
+        bDummy.updateMatrix();
+        budInst.setMatrixAt(i, bDummy.matrix);
+        budFlexArr[i] = bp.flex;
+        budAnchorArr[i * 3] = bp.anchor.x;
+        budAnchorArr[i * 3 + 1] = bp.anchor.y;
+        budAnchorArr[i * 3 + 2] = bp.anchor.z;
+      }
+      budInst.instanceMatrix.needsUpdate = true;
+      budInst.castShadow = true;
+      budGroup.add(budInst);
+    }
+
     hitGroup.updateMatrixWorld(true);
 
     const mergedGeo = new THREE.BufferGeometry();
@@ -1226,6 +1768,7 @@ export function createBonsaiTreeSystem(
     mergedGeo.setAttribute('normal', new THREE.Float32BufferAttribute(allNorm, 3));
     mergedGeo.setAttribute('uv', new THREE.Float32BufferAttribute(allUv, 2));
     mergedGeo.setAttribute('aBarkData', new THREE.Float32BufferAttribute(allBarkData, 4));
+    mergedGeo.setAttribute('aWindFlex', new THREE.Float32BufferAttribute(allWindFlex, 1));
     mergedGeo.setIndex(allIdx);
 
     const woodMesh = new THREE.Mesh(mergedGeo, barkMat);
@@ -1233,12 +1776,13 @@ export function createBonsaiTreeSystem(
     woodMesh.receiveShadow = true;
     woodGroup.add(woodMesh);
 
-    // --- Rebuild Leaf Anchor Layout across Outer Twigs & Secondary Shoots ---
+    // --- Rebuild Opposite-Decussate 3D Palmate Leaf + Petiole Layout ---
     leafSlots = [];
-    let maxY = soilCenterY + 0.1;
+    let maxY = soilCenterY + 0.12;
     for (const tf of transforms.values()) {
       if (tf.endPos.y > maxY) maxY = tf.endPos.y;
     }
+    const crownCenter = new THREE.Vector3(0, soilCenterY + (maxY - soilCenterY) * 0.54, 0);
 
     for (const node of state.nodes) {
       if (node.isRoot) continue;
@@ -1249,78 +1793,135 @@ export function createBonsaiTreeSystem(
       const kids = (childrenMap.get(node.id) ?? []).filter((k) => !k.isRoot);
       const isTerminal = kids.length === 0;
 
-      // Authentic Japanese Maple foliage: leaves ONLY grow on slender, unpruned twigs/sprigs —
-      // never on trunk segments, never on trimmed branches, and never on thick woody interior limbs!
+      // Authentic Acer palmatum foliage distribution: outer shoots & short-shoot nodes bear opposite leaf pairs!
       if (node.order === 0) continue;
       if (node.pruned) continue;
-      if (node.radius > 0.0038) continue;
-      if (!isTerminal && (node.order < 2 || node.radius > 0.0026)) continue;
+      if (node.radius > 0.0054) continue;
+      if (!isTerminal && (node.order < 2 || node.radius > 0.0042)) continue;
 
-      // Dense, layered horizontal Japanese Maple foliage pads on twigs; delicate crisp pairs on young sapling shoots!
-      const clusterCount =
-        node.order <= 1
-          ? isTerminal
-            ? 4
-            : 2
+      // Number of opposite-decussate nodes along this shoot (each node bears 2 opposite leaves + subtle axillary spur leaves on mature pads!)
+      const segLen = Math.max(0.014, node.length);
+      const nodePairs = isTerminal
+        ? Math.max(3, Math.min(5, Math.round(segLen / 0.0095) + 1))
+        : Math.max(1, Math.min(3, Math.round(segLen / 0.014)));
+
+      // Deterministic initial phyllotaxis roll around twig axis; rotates 90 deg (PI/2) at each successive node!
+      let decussatePhase = rand() * Math.PI;
+
+      for (let ni = 0; ni < nodePairs; ni++) {
+        if (leafSlots.length >= maxLeafInstances - 1) break;
+
+        const isApicalPair = isTerminal && ni === nodePairs - 1;
+        const t = isApicalPair
+          ? 0.96
           : isTerminal
-            ? node.order >= 3
-              ? 7
-              : 5
-            : node.order === 2
-              ? 3
-              : 4;
+            ? 0.26 + (ni / Math.max(1, nodePairs - 1)) * 0.64
+            : 0.34 + (ni / Math.max(1, nodePairs)) * 0.52;
 
-      for (let i = 0; i < clusterCount; i++) {
-        if (leafSlots.length >= maxLeafInstances) break;
-        const t = isTerminal ? 0.32 + (i / Math.max(1, clusterCount - 1)) * 0.72 : 0.25 + rand() * 0.7;
-        const angle = rand() * Math.PI * 2;
-        const spreadR = (0.006 + rand() * 0.022) * (isTerminal ? 1.1 : 0.75);
-        const localOffset = new THREE.Vector3(
-          Math.cos(angle) * spreadR,
-          (rand() - 0.32) * 0.012,
-          Math.sin(angle) * spreadR,
-        );
+        const nodePos = samplePolyline(tf.curvePoints, t);
+        const shootTan = samplePolylineTangent(tf.curvePoints, t);
+        const localRadius = tf.baseRadius * (1 - t) + tf.tipRadius * t;
+        const localFlex = tf.startWindFlex * (1 - t) + tf.endWindFlex * t;
 
-        // Compute volumetric crown-normal & interior depth AO (Guerrilla / SpeedTree Normal Transfer!)
-        const samplePos = tf.startPos.clone().lerp(tf.endPos, Math.min(1, t)).add(localOffset);
-        const hNorm = Math.max(0, Math.min(1, (samplePos.y - (soilCenterY + 0.08)) / Math.max(0.18, maxY - soilCenterY)));
-        const rNorm = Math.min(1, Math.hypot(samplePos.x, samplePos.z) / 0.17);
-        const sunExposure = Math.min(1, hNorm * 0.62 + rNorm * 0.38 + (rand() - 0.5) * 0.22);
+        // Orthonormal basis perpendicular to shootTan
+        const refAxis = Math.abs(shootTan.y) < 0.92 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(1, 0, 0);
+        const orthoA = new THREE.Vector3().crossVectors(shootTan, refAxis).normalize();
+        const orthoB = new THREE.Vector3().crossVectors(shootTan, orthoA).normalize();
 
-        // Local pad volumetric normal: points smoothly outward & upward from the twig/pad center!
-        const padCenter = tf.startPos.clone().lerp(tf.endPos, 0.55);
-        padCenter.y -= 0.022;
-        const crownRef = new THREE.Vector3(0, soilCenterY + (maxY - soilCenterY) * 0.56, 0);
-        const padOut = samplePos.clone().sub(padCenter).normalize();
-        const crownOut = samplePos.clone().sub(crownRef).normalize();
-        const canopyNormal = padOut.multiplyScalar(0.55).addScaledVector(crownOut, 0.45);
-        canopyNormal.y += 0.38;
-        canopyNormal.normalize();
+        // Advance decussate angle by ~90 degrees (PI/2) per node!
+        decussatePhase += Math.PI * 0.5 + (rand() - 0.5) * 0.22;
 
-        // Depth-in-canopy Ambient Occlusion: shadowed core near inner branches (0.44), luminous sun-kissed tips (1.0)
-        const canopyAO = Math.max(0.42, Math.min(1.0, 0.42 + hNorm * 0.34 + rNorm * 0.26 + (isTerminal ? 0.1 : -0.06)));
+        // Emit the opposite pair (+1 and -1, 180 degrees apart on the swollen twig node!)
+        for (const sideSign of [-1, 1]) {
+          if (leafSlots.length >= maxLeafInstances) break;
 
-        // Slight organic brightness/hue jitter per cluster so canopy has painterly photographic depth
-        const shade = 0.86 + rand() * 0.24;
-        const colorJitter = new THREE.Color(shade, shade * (0.97 + rand() * 0.06), shade * (0.94 + rand() * 0.08));
+          const radialAngle = decussatePhase + (sideSign < 0 ? Math.PI : 0);
+          const lateralDir = orthoA
+            .clone()
+            .multiplyScalar(Math.cos(radialAngle))
+            .addScaledVector(orthoB, Math.sin(radialAngle))
+            .normalize();
 
-        leafSlots.push({
-          nodeId: node.id,
-          t: Math.min(1.04, t),
-          localOffset,
-          baseEuler: new THREE.Euler(
-            (rand() - 0.5) * 0.52,
-            rand() * Math.PI * 2,
-            (rand() - 0.5) * 0.45,
-          ),
-          baseScale: 0.72 + rand() * 0.54,
-          sunExposure,
-          canopyAO,
-          canopyNormal,
-          seed: node.seed + i * 31,
-          droppedInAutumn: false,
-          colorJitter,
-        });
+          // Exact attachment anchor right on the swollen nodal bark surface!
+          const anchorPos = nodePos.clone().addScaledVector(lateralDir, localRadius * 0.86);
+
+          // Outward vector from bonsai crown core for phototropic leaf mosaic fanning
+          const outwardCrown = anchorPos.clone().sub(crownCenter);
+          outwardCrown.y *= 0.35;
+          if (outwardCrown.lengthSq() < 1e-5) outwardCrown.set(lateralDir.x, 0.2, lateralDir.z);
+          outwardCrown.normalize();
+
+          // Phototropic & plagiotropic petiole direction:
+          // Emerges from lateral node, sweeps forward along shoot, and fans horizontally outward into sunlit space
+          // (never diving straight downward into the branch interior!)
+          const forwardWeight = isApicalPair ? 0.66 : 0.38;
+          const lateralWeight = isApicalPair ? 0.52 : 0.78;
+          const petioleDir = lateralDir
+            .clone()
+            .multiplyScalar(lateralWeight)
+            .addScaledVector(shootTan, forwardWeight)
+            .addScaledVector(outwardCrown, 0.34);
+
+          // Plagiotropic leveling: gently clamp vertical pitch so leaves form layered horizontal bonsai cloud pads!
+          petioleDir.y = Math.max(-0.22, Math.min(0.42, petioleDir.y * 0.45 + 0.06 + (rand() - 0.5) * 0.16));
+          petioleDir.normalize();
+
+          const orientation = buildLeafMosaicQuaternion(
+            petioleDir,
+            outwardCrown,
+            (rand() - 0.5) * 0.26,
+          );
+
+          // Tip position of the leaf blade for accurate canopy AO, sun exposure & pad normal calculation
+          const bladeCenter = anchorPos.clone().addScaledVector(petioleDir, 0.024);
+          const hNorm = Math.max(
+            0,
+            Math.min(1, (bladeCenter.y - (soilCenterY + 0.06)) / Math.max(0.16, maxY - soilCenterY)),
+          );
+          const rNorm = Math.min(1, Math.hypot(bladeCenter.x, bladeCenter.z) / 0.17);
+          const sunExposure = Math.max(
+            0,
+            Math.min(1, hNorm * 0.58 + rNorm * 0.42 + (rand() - 0.5) * 0.18),
+          );
+
+          const padCenter = tf.midPos.clone();
+          padCenter.y -= 0.020;
+          const padOut = bladeCenter.clone().sub(padCenter).normalize();
+          const canopyNormal = padOut.multiplyScalar(0.55).addScaledVector(outwardCrown, 0.45);
+          canopyNormal.y += 0.48;
+          canopyNormal.normalize();
+
+          const canopyAO = Math.max(
+            0.40,
+            Math.min(1.0, 0.40 + hNorm * 0.32 + rNorm * 0.28 + (isTerminal ? 0.08 : -0.05)),
+          );
+
+          // Botanical bonsai leaf reduction (ha-gari) & anisophylly:
+          // Apical young tips and high-order ramified twigs bear daintier leaves; lower/outer nodes spread slightly broader!
+          const orderScale = node.order >= 3 ? 0.78 : node.order === 2 ? 0.88 : 0.98;
+          const apicalScale = isApicalPair ? 0.76 : 0.92 + (1 - t) * 0.16;
+          const baseScale = orderScale * apicalScale * (0.86 + rand() * 0.28);
+
+          const shade = 0.88 + rand() * 0.22;
+          const colorJitter = new THREE.Color(
+            shade * (0.97 + rand() * 0.06),
+            shade * (0.98 + rand() * 0.05),
+            shade * (0.95 + rand() * 0.07),
+          );
+
+          leafSlots.push({
+            nodeId: node.id,
+            anchorPos,
+            orientation,
+            baseScale,
+            sunExposure,
+            canopyAO,
+            canopyNormal,
+            twigFlex: localFlex,
+            seed: node.seed + ni * 53 + (sideSign > 0 ? 17 : 0),
+            colorJitter,
+          });
+        }
       }
     }
 
@@ -1328,15 +1929,14 @@ export function createBonsaiTreeSystem(
   }
 
   const dummy = new THREE.Object3D();
-  const tmpPos = new THREE.Vector3();
 
   function updateFoliageMatrices(seasonInfo: SeasonInfo) {
     const isWinter = seasonInfo.season === 'winter';
     const isSpring = seasonInfo.season === 'spring';
     const isAutumn = seasonInfo.season === 'autumn';
 
-    // Spring fresh bright tint fades out by end of Spring
-    const springTintBase = isSpring ? Math.max(0, 1 - seasonInfo.seasonProgress * 1.15) * 0.72 : 0;
+    // Spring chartreuse & coral-margin blush matures gracefully into deep summer emerald
+    const springTintBase = isSpring ? Math.max(0, 1 - seasonInfo.seasonProgress * 1.12) * 0.88 : 0;
 
     for (let i = 0; i < maxLeafInstances; i++) {
       const slot = leafSlots[i];
@@ -1347,47 +1947,39 @@ export function createBonsaiTreeSystem(
         continue;
       }
 
-      const tf = transforms.get(slot.nodeId);
-      if (!tf) {
-        dummy.scale.set(0, 0, 0);
-        dummy.updateMatrix();
-        leafMesh.setMatrixAt(i, dummy.matrix);
-        continue;
-      }
-
-      // Per-leaf staggered autumn color wave (sun-exposed outer leaves turn scarlet first!)
-      const leafAutumnThreshold = 0.14 + (1 - slot.sunExposure) * 0.42;
+      // Per-leaf staggered autumn momiji wave (sun-drenched outer crown turns crimson first!)
+      const leafAutumnThreshold = 0.12 + (1 - slot.sunExposure) * 0.44;
       const autumnMix = isAutumn
-        ? smoothstep(leafAutumnThreshold - 0.18, leafAutumnThreshold + 0.34, seasonInfo.autumnFactor)
-        : seasonInfo.autumnFactor * 0.25 * slot.sunExposure;
+        ? smoothstep(leafAutumnThreshold - 0.18, leafAutumnThreshold + 0.32, seasonInfo.autumnFactor)
+        : seasonInfo.autumnFactor * 0.22 * slot.sunExposure;
 
-      // Per-leaf staggered autumn leaf drop (leaves detach progressively in mid-to-late autumn!)
-      const dropThreshold = 0.42 + (1 - slot.sunExposure) * 0.32 + ((slot.seed % 100) / 100) * 0.26;
+      // Progressive late-autumn abscission (petioles detach from sun-exposed outer crown inward)
+      const dropThreshold = 0.44 + (1 - slot.sunExposure) * 0.30 + ((slot.seed % 100) / 100) * 0.26;
       const shouldDrop = isAutumn && seasonInfo.seasonProgress > dropThreshold;
 
       let scale = slot.baseScale * seasonInfo.foliageScale;
       if (isSpring) {
-        // Staggered spring bud-break
-        const openDelay = ((slot.seed % 100) / 100) * 0.28;
-        const localOpen = smoothstep(openDelay, openDelay + 0.42, seasonInfo.seasonProgress);
-        scale = slot.baseScale * (0.06 + localOpen * 0.94);
+        const openDelay = ((slot.seed % 100) / 100) * 0.26;
+        const localOpen = smoothstep(openDelay, openDelay + 0.40, seasonInfo.seasonProgress);
+        scale = slot.baseScale * (0.08 + localOpen * 0.92);
       } else if (shouldDrop) {
         scale = 0;
       }
 
-      tmpPos.copy(tf.startPos).lerp(tf.endPos, Math.min(1, slot.t)).add(slot.localOffset);
-      dummy.position.copy(tmpPos);
-      dummy.rotation.copy(slot.baseEuler);
+      dummy.position.copy(slot.anchorPos);
+      dummy.quaternion.copy(slot.orientation);
       dummy.scale.setScalar(scale);
       dummy.updateMatrix();
 
       leafMesh.setMatrixAt(i, dummy.matrix);
       leafMesh.setColorAt(i, slot.colorJitter);
 
-      autumnArr[i] = autumnMix;
-      phaseArr[i] = (slot.seed % 628) * 0.01;
-      springArr[i] = springTintBase;
-      canopyAOArr[i] = slot.canopyAO;
+      leafParamsArr[i * 4] = autumnMix;
+      leafParamsArr[i * 4 + 1] = (slot.seed % 628) * 0.01;
+      leafParamsArr[i * 4 + 2] = springTintBase;
+      leafParamsArr[i * 4 + 3] = slot.canopyAO;
+      leafWindSunArr[i * 2] = slot.sunExposure;
+      leafWindSunArr[i * 2 + 1] = slot.twigFlex;
       canopyNormalArr[i * 3] = slot.canopyNormal.x;
       canopyNormalArr[i * 3 + 1] = slot.canopyNormal.y;
       canopyNormalArr[i * 3 + 2] = slot.canopyNormal.z;
@@ -1395,10 +1987,8 @@ export function createBonsaiTreeSystem(
 
     leafMesh.instanceMatrix.needsUpdate = true;
     if (leafMesh.instanceColor) leafMesh.instanceColor.needsUpdate = true;
-    autumnAttr.needsUpdate = true;
-    phaseAttr.needsUpdate = true;
-    springAttr.needsUpdate = true;
-    canopyAOAttr.needsUpdate = true;
+    leafParamsAttr.needsUpdate = true;
+    leafWindSunAttr.needsUpdate = true;
     canopyNormalAttr.needsUpdate = true;
   }
 
@@ -1413,40 +2003,33 @@ export function createBonsaiTreeSystem(
     sunColor?: THREE.Color,
     wetness = 0,
   ) {
-    leafUniforms.uTime.value += dt;
+    sharedWindUniforms.uTime.value += dt;
+    sharedWindUniforms.uWindStrength.value = seasonInfo.season === 'autumn' ? 0.0068 : 0.0040;
     leafUniforms.uWetness.value = wetness;
     barkUniforms.uWetness.value = wetness;
     barkUniforms.uFrost.value = seasonInfo.frostFactor;
     if (sunDir) leafUniforms.uSunDir.value.copy(sunDir).normalize();
     if (sunColor) leafUniforms.uSunColor.value.copy(sunColor);
-    // Breeze slightly brisker in Autumn
-    leafUniforms.uWindStrength.value = seasonInfo.season === 'autumn' ? 0.0072 : 0.0042;
 
-    // Refresh foliage matrices smoothly when season progress moves
     const key = `${seasonInfo.season}_${Math.round(seasonInfo.seasonProgress * 120)}`;
     if (key !== lastSeasonKey) {
       lastSeasonKey = key;
       updateFoliageMatrices(seasonInfo);
     }
 
-    // Periodically spawn fluttering 3D autumn leaves detaching from the maple canopy!
+    // Periodically detach fluttering 3D individual 7-lobed autumn maple leaves onto the moss & cedar table
     if (seasonInfo.season === 'autumn' && seasonInfo.seasonProgress > 0.25 && onLeafFall && leafSlots.length > 0) {
       lastLeafFallCheck += dt;
       const interval = seasonInfo.seasonProgress > 0.55 ? 0.35 : 0.95;
       if (lastLeafFallCheck >= interval) {
         lastLeafFallCheck = 0;
         const pick = leafSlots[Math.floor(Math.random() * leafSlots.length)];
-        const tf = transforms.get(pick.nodeId);
-        if (tf) {
-          const p = tf.startPos.clone().lerp(tf.endPos, Math.min(1, pick.t)).add(pick.localOffset);
-          const autumnPalette = ['#c92d1c', '#de4e1e', '#e87c24', '#d4a12a', '#a82218'];
-          const col = new THREE.Color(autumnPalette[Math.floor(Math.random() * autumnPalette.length)]);
-          onLeafFall(p, col);
-        }
+        const autumnPalette = ['#d6331e', '#e35520', '#eb8426', '#dba62c', '#b8251a'];
+        const col = new THREE.Color(autumnPalette[Math.floor(Math.random() * autumnPalette.length)]);
+        onLeafFall(pick.anchorPos, col);
       }
     }
 
-    // Animate any pruned branch clippings tumbling down and cleanly vanishing as soon as they hit the soil or cedar table
     for (let i = clippings.length - 1; i >= 0; i--) {
       const c = clippings[i];
       c.life += dt;
@@ -1457,7 +2040,6 @@ export function createBonsaiTreeSystem(
         c.mesh.rotation.y += c.angVel.y * dt;
         c.mesh.rotation.z += c.angVel.z * dt;
 
-        // Check contact with pot soil surface OR outdoor cedar wood table
         const px = c.mesh.position.x;
         const pz = c.mesh.position.z;
         const insidePot = (px / 0.165) * (px / 0.165) + (pz / 0.125) * (pz / 0.125) <= 1.0;
@@ -1485,12 +2067,10 @@ export function createBonsaiTreeSystem(
   }
 
   /**
-   * Simulates biological bonsai growth over `deltaDays` simulated days:
-   * - Shoot elongation & organic ramification in Spring/Summer
-   * - Leonardo da Vinci pipe-model trunk & limb thickening over years
-   * - Wood-setting (lignification) of copper-wired bent branches into permanent shape!
-   * - Wire-bite accumulation if copper wire is left on too long while thickening
-   * Returns true if geometry changed and should be rebuilt.
+   * Simulates biological Acer palmatum growth over `deltaDays` simulated days:
+   * - Opposite-decussate bud break & plagiotropic horizontal cloud-pad ramification
+   * - Leonardo da Vinci pipe-model trunk & limb thickening
+   * - Copper-wire lignification (wood-setting) & wire-bite tracking
    */
   function simulateGrowth(state: BonsaiSaveState, deltaDays: number, seasonInfo: SeasonInfo): boolean {
     if (deltaDays <= 0) return false;
@@ -1499,18 +2079,17 @@ export function createBonsaiTreeSystem(
     const isGrowingSeason = seasonInfo.season === 'spring' || seasonInfo.season === 'summer';
     const seasonVigor =
       seasonInfo.season === 'spring'
-        ? 1.15
+        ? 1.18
         : seasonInfo.season === 'summer'
-          ? 0.72
+          ? 0.74
           : seasonInfo.season === 'autumn'
             ? 0.14
             : 0.02;
 
-    // Healthy moisture boosts growth; very dry soil slows growth cleanly (never kills your daily companion!)
     const waterFactor = 0.35 + Math.min(1, state.soilMoisture * 1.25) * 0.65;
     const effectiveGrowthDays = deltaDays * seasonVigor * waterFactor;
 
-    const maxNodes = 210;
+    const maxNodes = 320;
     const childCounts = new Map<number, number>();
     for (const n of state.nodes) {
       if (n.parentId !== null && !n.isRoot) {
@@ -1520,12 +2099,11 @@ export function createBonsaiTreeSystem(
 
     const newNodes: TreeNodeData[] = [];
 
-    // Ensure world transforms are fresh for exact 3D segment-to-segment collision checks!
-    if (transforms.size !== state.nodes.length) {
+    // Always refresh live 3D transforms during active growth so multi-step fast-forward uses exact current coordinates!
+    if (effectiveGrowthDays > 0 || transforms.size !== state.nodes.length) {
       computeTransforms(state);
     }
 
-    // Spatial registry of live 3D branch capsules [start, end, radius, id, parentId] for collision avoidance
     interface SegCapsule {
       id: number;
       parentId: number | null;
@@ -1549,7 +2127,6 @@ export function createBonsaiTreeSystem(
 
     const upVec = new THREE.Vector3(0, 1, 0);
 
-    /** Returns minimum clearance margin (negative = collision!) against all non-adjacent segments & soil */
     function checkSegmentClearance(
       segStart: THREE.Vector3,
       segEnd: THREE.Vector3,
@@ -1558,20 +2135,13 @@ export function createBonsaiTreeSystem(
       parentId: number | null,
       grandParentId: number | null,
       minGap: number,
-    ): { clear: boolean; minMargin: number; blockerCenter: THREE.Vector3 | null } {
-      // Never grow downward into the pot/soil or below table
-      if (segEnd.y < soilCenterY + 0.022) {
-        return {
-          clear: false,
-          minMargin: segEnd.y - (soilCenterY + 0.022),
-          blockerCenter: new THREE.Vector3(segEnd.x, soilCenterY, segEnd.z),
-        };
+    ): { clear: boolean; minMargin: number } {
+      if (segEnd.y < soilCenterY + 0.024) {
+        return { clear: false, minMargin: segEnd.y - (soilCenterY + 0.024) };
       }
 
-      // Skip base 15% of candidate segment so it doesn't collide with sibling forks right at the same node collar
-      const checkStart = segStart.clone().lerp(segEnd, 0.22);
+      const checkStart = segStart.clone().lerp(segEnd, 0.24);
       let minMargin = 999;
-      let blockerCenter: THREE.Vector3 | null = null;
 
       for (const cap of capsules) {
         if (
@@ -1579,7 +2149,7 @@ export function createBonsaiTreeSystem(
           cap.id === parentId ||
           cap.id === grandParentId ||
           cap.parentId === selfId ||
-          (parentId !== null && cap.parentId === parentId && cap.start.distanceToSquared(segStart) < 0.00025)
+          (parentId !== null && cap.parentId === parentId && cap.start.distanceToSquared(segStart) < 0.00028)
         ) {
           continue;
         }
@@ -1588,12 +2158,9 @@ export function createBonsaiTreeSystem(
         const margin = dist - required;
         if (margin < minMargin) {
           minMargin = margin;
-          if (margin < 0) {
-            blockerCenter = cap.start.clone().lerp(cap.end, 0.5);
-          }
         }
       }
-      return { clear: minMargin >= 0, minMargin, blockerCenter };
+      return { clear: minMargin >= 0, minMargin };
     }
 
     for (const node of state.nodes) {
@@ -1603,19 +2170,18 @@ export function createBonsaiTreeSystem(
       }
 
       if (node.isRoot) {
-        // Surface nebari roots slowly thicken proportionally with the trunk
         if (effectiveGrowthDays > 0) {
           node.radius = Math.min(0.015, node.radius + effectiveGrowthDays * 0.0000045);
         }
         continue;
       }
 
-      // 1. Copper-wire lignification (wood-setting): wired bends gradually become permanent wood!
+      // 1. Copper-wire lignification
       if (node.wire && effectiveGrowthDays > 0) {
         const bq = toQuat(node.wireBendQuat);
         const hasBend = Math.abs(bq.w) < 0.99995;
         if (hasBend) {
-          const setRate = Math.min(1, effectiveGrowthDays / 85); // ~85 active growing days to fully set!
+          const setRate = Math.min(1, effectiveGrowthDays / 85);
           const nextBase = toQuat(node.baseQuat);
           const partial = new THREE.Quaternion().slerpQuaternions(new THREE.Quaternion(), bq, setRate);
           nextBase.multiply(partial).normalize();
@@ -1627,17 +2193,16 @@ export function createBonsaiTreeSystem(
           node.woodSet = Math.min(1, node.woodSet + effectiveGrowthDays / 95);
         }
 
-        // Track wire-bite if branch thickens significantly past wrapRadius
         const growthRatio = (node.radius - node.wire.wrapRadius) / Math.max(0.001, node.wire.wrapRadius);
         if (growthRatio > 0.14) {
           node.wireBite = Math.min(1, (growthRatio - 0.14) * 2.4);
         }
       }
 
-      // 2. Collision-Aware Shoot Elongation (halts or gently deflects if approaching another branch/trunk!)
+      // 2. Collision-Aware Shoot Elongation
       if (isGrowingSeason && !node.pruned && node.length < node.targetLength) {
         const prevLen = node.length;
-        const proposedLen = Math.min(node.targetLength, node.length + effectiveGrowthDays * 0.00055);
+        const proposedLen = Math.min(node.targetLength, node.length + effectiveGrowthDays * 0.00058);
         const tf = transforms.get(node.id);
         let allowGrow = true;
 
@@ -1652,10 +2217,9 @@ export function createBonsaiTreeSystem(
             node.id,
             node.parentId,
             parentNode?.parentId ?? null,
-            0.011,
+            0.009,
           );
           if (!res.clear) {
-            // Stop extending into another branch (authentic botanical crown shyness!)
             allowGrow = false;
             node.targetLength = node.length;
           }
@@ -1665,7 +2229,6 @@ export function createBonsaiTreeSystem(
           node.length = proposedLen;
           if (Math.abs(node.length - prevLen) > 0.0004) {
             geometryDirty = true;
-            // Update capsule tip for subsequent collision checks this frame
             const cap = capsules.find((c) => c.id === node.id);
             if (cap && tf) {
               const dir = upVec.clone().applyQuaternion(tf.worldQuat).normalize();
@@ -1675,7 +2238,7 @@ export function createBonsaiTreeSystem(
         }
       }
 
-      // 3. Collision-Aware New Bud Break & Ramification (tests multiple 3D directions, picks open sunlit space!)
+      // 3. Opposite-Decussate & Plagiotropic Cloud-Pad Ramification (builds fine kogieda twig filigree over years!)
       if (
         isGrowingSeason &&
         state.nodes.length + newNodes.length < maxNodes &&
@@ -1683,55 +2246,81 @@ export function createBonsaiTreeSystem(
       ) {
         const kids = childCounts.get(node.id) ?? 0;
         const isUpperTrunk = node.order === 0 && node.parentId !== null;
+        const canTerminalFork =
+          node.order >= 1 && !node.pruned && kids === 0 && node.length >= node.targetLength * 0.86 && node.ageDays > 28;
+        const canLateralRamify =
+          node.order >= 1 && node.order <= 2 && kids > 0 && kids < 4 && node.ageDays > 95;
+        const canBackBud = node.order >= 1 && node.budPotential > 0.68 && kids < 4;
         const canSprout =
-          (isUpperTrunk && kids < 2 && node.ageDays > 160) ||
-          (node.order >= 1 && !node.pruned && kids === 0 && node.length >= node.targetLength * 0.9 && node.ageDays > 40) ||
-          (node.order >= 1 && node.budPotential > 0.72 && kids < 3);
+          (isUpperTrunk && kids < 2 && node.ageDays > 130) ||
+          canTerminalFork ||
+          canLateralRamify ||
+          canBackBud;
 
         if (canSprout) {
-          const sproutChance =
-            (isUpperTrunk ? 0.0085 : node.budPotential > 0.72 ? 0.048 : 0.015) * effectiveGrowthDays;
-          const rand = seededRandom(Math.floor(state.totalSimDays * 13) + node.seed);
+          const baseRate = isUpperTrunk
+            ? 0.011
+            : canBackBud
+              ? 0.055
+              : canTerminalFork
+                ? 0.032
+                : 0.014;
+          const sproutChance = baseRate * effectiveGrowthDays;
+          const rand = seededRandom(Math.floor(state.totalSimDays * 17) + node.seed + kids * 31);
           const hostTf = transforms.get(node.id);
           if (hostTf && rand() < sproutChance) {
             const pairCount =
-              !isUpperTrunk && kids === 0 && state.nodes.length + newNodes.length + 2 <= maxNodes ? 2 : 1;
+              canTerminalFork && state.nodes.length + newNodes.length + 2 <= maxNodes ? 2 : 1;
             let spawnedHere = 0;
 
             for (let p = 0; p < pairCount; p++) {
-              const attachT = isUpperTrunk ? 0.45 + rand() * 0.45 : node.pruned ? 0.72 + rand() * 0.18 : 0.96;
-              const candStart = hostTf.startPos.clone().lerp(hostTf.endPos, attachT);
+              const attachT = isUpperTrunk
+                ? 0.44 + rand() * 0.46
+                : canLateralRamify
+                  ? 0.36 + rand() * 0.46
+                  : node.pruned
+                    ? 0.76 + rand() * 0.16
+                    : 0.95;
+              const candStart = samplePolyline(hostTf.curvePoints, attachT);
+              const orderShorten = node.order >= 3 ? 0.74 : node.order === 2 ? 0.82 : 0.88;
+              const minTwigLen = node.order >= 3 ? 0.018 : node.order === 2 ? 0.025 : 0.034;
               const newLen = isUpperTrunk
-                ? 0.044 + rand() * 0.018
-                : Math.max(0.020, node.length * (0.76 + rand() * 0.18));
-              const newRad = Math.max(0.0012, node.radius * (isUpperTrunk ? 0.52 : 0.64));
+                ? 0.050 + rand() * 0.020
+                : Math.max(minTwigLen, node.length * (orderShorten + rand() * 0.16));
+              const newRad = Math.max(0.00072, node.radius * (isUpperTrunk ? 0.48 : 0.60));
 
-              // Try up to 6 candidate growth directions, choosing the highest collision-free clearance!
               let bestQuat: QuatTuple | null = null;
-              let bestMargin = -999;
+              let bestScore = -999;
               let bestEnd: THREE.Vector3 | null = null;
 
-              for (let attempt = 0; attempt < 6; attempt++) {
-                const side = isUpperTrunk
-                  ? ((state.nextNodeId + attempt) % 2 === 0 ? 1 : -1)
+              for (let attempt = 0; attempt < 7; attempt++) {
+                const side = isUpperTrunk || canLateralRamify
+                  ? ((state.nextNodeId + attempt + kids) % 2 === 0 ? 1 : -1)
                   : p === 0
                     ? 1
                     : -1;
-                const yawSpread = attempt * 0.52 * (attempt % 2 === 0 ? 1 : -1);
+                const yawSpread = attempt * 0.44 * (attempt % 2 === 0 ? 1 : -1);
                 const yaw =
-                  (isUpperTrunk ? side * (0.4 + rand() * 0.9) : side * (0.45 + rand() * 0.35)) + yawSpread;
-                const pitch = (isUpperTrunk ? 0.16 + rand() * 0.25 : 0.18 + rand() * 0.24) + (attempt >= 3 ? -0.18 : 0);
+                  (isUpperTrunk
+                    ? side * (0.4 + rand() * 0.9)
+                    : canLateralRamify
+                      ? side * (0.62 + rand() * 0.42)
+                      : side * (0.38 + rand() * 0.26)) + yawSpread;
+                const pitch =
+                  (isUpperTrunk ? 0.14 + rand() * 0.24 : 0.06 + rand() * 0.20) + (attempt >= 3 ? -0.16 : 0);
                 const roll = isUpperTrunk
-                  ? side * (0.72 + rand() * 0.34)
-                  : side * (0.14 + rand() * 0.22);
+                  ? side * (0.88 + rand() * 0.32)
+                  : side * (0.28 + rand() * 0.22);
 
                 const qTuple = eulerToQuatTuple(pitch, yaw, roll);
                 const candWorldQ = hostTf.worldQuat.clone().multiply(toQuat(qTuple)).normalize();
                 const candDir = upVec.clone().applyQuaternion(candWorldQ).normalize();
                 const candEnd = candStart.clone().addScaledVector(candDir, newLen);
 
-                // Prefer outward phototropic growth away from trunk center (0, y, 0)
-                const radialBonus = Math.hypot(candEnd.x, candEnd.z) * 0.08 + Math.max(0, candDir.y) * 0.015;
+                const radialGain = Math.hypot(candEnd.x, candEnd.z) - Math.hypot(candStart.x, candStart.z);
+                const horizPadHarmony = 1.0 - Math.abs(candDir.y - 0.26);
+                const padBonus = radialGain * 0.48 + horizPadHarmony * 0.026;
+
                 const check = checkSegmentClearance(
                   candStart,
                   candEnd,
@@ -1739,10 +2328,10 @@ export function createBonsaiTreeSystem(
                   -1,
                   node.id,
                   node.parentId,
-                  0.016,
+                  0.0085,
                 );
-                if (check.clear && check.minMargin + radialBonus > bestMargin) {
-                  bestMargin = check.minMargin + radialBonus;
+                if (check.clear && check.minMargin + padBonus > bestScore) {
+                  bestScore = check.minMargin + padBonus;
                   bestQuat = qTuple;
                   bestEnd = candEnd;
                 }
@@ -1757,7 +2346,7 @@ export function createBonsaiTreeSystem(
                   baseQuat: bestQuat,
                   wireBendQuat: { ...IDENTITY_QUAT },
                   woodSet: 1,
-                  length: newLen * 0.30, // Starts as small extending spring shoot!
+                  length: newLen * 0.30,
                   targetLength: newLen,
                   radius: newRad,
                   order: node.order + 1,
@@ -1765,12 +2354,11 @@ export function createBonsaiTreeSystem(
                   vigor: 0.9,
                   pruned: false,
                   cutAgeDays: 999,
-                  budPotential: 0.42,
+                  budPotential: 0.44,
                   wire: null,
                   wireBite: 0,
                   seed: state.seed + id * 173,
                 });
-                // Reserve full target-length capsule immediately so sibling shoots don't collide!
                 capsules.push({
                   id,
                   parentId: node.id,
@@ -1797,10 +2385,9 @@ export function createBonsaiTreeSystem(
       geometryDirty = true;
     }
 
-    // 4. Leonardo da Vinci pipe-model radial thickening (vigorous sapling -> stately mature trunk over years!)
+    // 4. Leonardo da Vinci pipe-model radial thickening (balanced taper from graceful nebari trunk to fine coral twigs!)
     if (effectiveGrowthDays > 0.02) {
-      const cambiumGain = effectiveGrowthDays * 0.0000095;
-      // Sort deepest-first (descending order)
+      const cambiumGain = effectiveGrowthDays * 0.0000058;
       const byOrder = [...state.nodes].filter((n) => !n.isRoot).sort((a, b) => b.order - a.order);
       const localKids = new Map<number, TreeNodeData[]>();
       for (const n of state.nodes) {
@@ -1816,17 +2403,20 @@ export function createBonsaiTreeSystem(
 
       for (const n of byOrder) {
         const oldR = n.radius;
-        const maxCap = n.order === 0 ? 0.032 : n.order === 1 ? 0.016 : n.order === 2 ? 0.009 : 0.005;
+        const maxCap =
+          n.order === 0 ? 0.023 : n.order === 1 ? 0.0095 : n.order === 2 ? 0.0040 : n.order === 3 ? 0.0020 : 0.0012;
         const kids = localKids.get(n.id);
         if (!kids || kids.length === 0) {
-          n.radius = Math.min(maxCap, n.radius + cambiumGain * 0.55);
+          n.radius = Math.min(maxCap, n.radius + cambiumGain * 0.16);
         } else {
-          // Pipe law: r^2.3 = sum(child_r^2.3)
           let sumPow = 0;
-          for (const k of kids) sumPow += Math.pow(k.radius, 2.3);
-          const pipeTarget = Math.pow(sumPow, 1 / 2.3) * 1.04;
-          const grown = n.radius + cambiumGain * (n.order === 0 ? 1.35 : 0.95);
-          n.radius = Math.min(maxCap, Math.max(grown, n.radius + (pipeTarget - n.radius) * Math.min(1, effectiveGrowthDays * 0.03)));
+          for (const k of kids) sumPow += Math.pow(k.radius, 2.42);
+          const pipeTarget = Math.pow(sumPow, 1 / 2.42) * 1.03;
+          const grown = n.radius + cambiumGain * (n.order === 0 ? 1.18 : 0.72);
+          n.radius = Math.min(
+            maxCap,
+            Math.max(grown, n.radius + (pipeTarget - n.radius) * Math.min(1, effectiveGrowthDays * 0.025)),
+          );
         }
         if (Math.abs(n.radius - oldR) > 0.00018) {
           geometryDirty = true;
@@ -1837,25 +2427,25 @@ export function createBonsaiTreeSystem(
     return geometryDirty;
   }
 
-  /**
-   * Prunes a branch node cleanly using the bonsai shears:
-   * - Removes distal subtree (or shortens this segment if cut mid-branch)
-   * - Spawns a 3D falling clipping that tumbles onto the wood table
-   * - Releases apical dominance (boosts back-budding on parent nodes!)
-   */
   function pruneNode(state: BonsaiSaveState, nodeId: number, cutT = 0.25): boolean {
     const target = state.nodes.find((n) => n.id === nodeId);
     if (!target || target.isRoot) return false;
-    // Protect the main lower trunk base so the player cannot erase the entire tree
     if (target.parentId === null) return false;
 
     const tf = transforms.get(nodeId);
     const descendants = new Set(getDescendantIds(nodeId));
 
-    // Spawn a realistic falling wood clipping tumbling from the cut point onto the cedar table!
     if (tf) {
       const clipGroup = new THREE.Group();
       const twigGeo = new THREE.CylinderGeometry(tf.tipRadius, tf.baseRadius, Math.max(0.025, target.length), 7);
+      const vCount = twigGeo.attributes.position.count;
+      const clipBark = new Float32Array(vCount * 4);
+      for (let i = 0; i < vCount; i++) {
+        clipBark[i * 4] = 1.0;
+        clipBark[i * 4 + 2] = 0.25;
+      }
+      twigGeo.setAttribute('aBarkData', new THREE.Float32BufferAttribute(clipBark, 4));
+      twigGeo.setAttribute('aWindFlex', new THREE.Float32BufferAttribute(new Float32Array(vCount), 1));
       const twigMesh = new THREE.Mesh(twigGeo, barkMat);
       twigMesh.castShadow = true;
       clipGroup.add(twigMesh);
@@ -1877,20 +2467,18 @@ export function createBonsaiTreeSystem(
 
     const parent = state.nodes.find((n) => n.id === target.parentId);
 
-    // If cutting past 35% of a substantial segment, keep a short stub & mark pruned; else remove node cleanly!
     if (cutT > 0.35 && target.length > 0.036 && target.order <= 2) {
       descendants.delete(nodeId);
       target.length = Math.max(0.016, target.length * cutT);
       target.targetLength = target.length;
       target.pruned = true;
       target.cutAgeDays = 0;
-      target.budPotential = 1.0; // Triggers vigorous back-budding!
+      target.budPotential = 1.0;
       state.nodes = state.nodes.filter((n) => !descendants.has(n.id));
     } else {
       state.nodes = state.nodes.filter((n) => !descendants.has(n.id));
       if (parent) {
         parent.budPotential = Math.min(1.0, parent.budPotential + 0.65);
-        // If parent has no remaining non-root children, mark parent tip pruned with pale cut scar
         const remainingKids = state.nodes.filter((n) => n.parentId === parent.id && !n.isRoot);
         if (remainingKids.length === 0) {
           parent.pruned = true;
@@ -1899,7 +2487,6 @@ export function createBonsaiTreeSystem(
       }
     }
 
-    // Also boost grandparent bud vigor slightly (authentic auxin release!)
     if (parent && parent.parentId !== null) {
       const gp = state.nodes.find((n) => n.id === parent.parentId);
       if (gp) gp.budPotential = Math.min(1.0, gp.budPotential + 0.35);

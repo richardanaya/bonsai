@@ -133,17 +133,18 @@ export function createOutdoorEnvironment(scene: THREE.Scene): OutdoorEnvironment
   const sunLight = new THREE.DirectionalLight('#fff5e4', 3.1);
   sunLight.position.set(1.8, 2.7, 1.6);
   sunLight.castShadow = true;
-  sunLight.shadow.mapSize.set(2048, 2048);
+  sunLight.shadow.mapSize.set(4096, 4096);
   sunLight.shadow.camera.near = 0.5;
   sunLight.shadow.camera.far = 9.0;
-  const d = 1.05;
+  // Wide 4096^2 frustum (~0.62 mm/texel!) keeps full-width clapboard wall shadows 100% seamless while resolving 7-lobed leaves & copper wire
+  const d = 1.28;
   sunLight.shadow.camera.left = -d;
   sunLight.shadow.camera.right = d;
   sunLight.shadow.camera.top = d;
   sunLight.shadow.camera.bottom = -d;
-  sunLight.shadow.bias = -0.00035;
-  sunLight.shadow.normalBias = 0.012;
-  sunLight.shadow.radius = 2.4;
+  sunLight.shadow.bias = -0.00020;
+  sunLight.shadow.normalBias = 0.0028;
+  sunLight.shadow.radius = 1.8;
   group.add(sunLight);
 
   const hemiLight = new THREE.HemisphereLight('#c8e1ff', '#7c6550', 0.92);
@@ -490,23 +491,34 @@ export function createOutdoorEnvironment(scene: THREE.Scene): OutdoorEnvironment
     phase: i * 0.73,
   }));
 
-  // Falling Autumn Maple Leaves using our real photographic RGBA Japanese Maple leaf sprite!
+  // Falling Autumn Maple Leaves using our single sculpted 7-lobed RGBA Japanese Maple leaf!
   const maxFallen = 75;
   let resolveFallen!: () => void;
   trackAssetPromise(new Promise<void>((res) => { resolveFallen = res; }));
   const fallenLeafTex = new THREE.TextureLoader().load(
-    './textures/maple-leaf-autumn.webp',
+    './textures/maple-single-autumn.webp',
     () => resolveFallen(),
     undefined,
     () => resolveFallen(),
   );
   fallenLeafTex.colorSpace = THREE.SRGBColorSpace;
-  const fallenLeafGeo = new THREE.PlaneGeometry(0.032, 0.032);
+  const fallenLeafGeo = new THREE.PlaneGeometry(0.027, 0.027, 4, 4);
+  // Subtle upward dry-leaf curl so settled autumn leaves sit dimensionally on cedar planks & moss!
+  {
+    const fPos = fallenLeafGeo.attributes.position;
+    for (let i = 0; i < fPos.count; i++) {
+      const fx = fPos.getX(i);
+      const fy = fPos.getY(i);
+      const r2 = (fx * fx + fy * fy) / (0.0135 * 0.0135);
+      fPos.setZ(i, r2 * 0.0022);
+    }
+    fallenLeafGeo.computeVertexNormals();
+  }
   const fallenLeafMat = new THREE.MeshStandardMaterial({
     map: fallenLeafTex,
     alphaTest: 0.42,
     color: '#ffffff',
-    roughness: 0.72,
+    roughness: 0.66,
     side: THREE.DoubleSide,
   });
   const fallenLeafMesh = new THREE.InstancedMesh(fallenLeafGeo, fallenLeafMat, maxFallen);
@@ -862,12 +874,17 @@ export function createOutdoorEnvironment(scene: THREE.Scene): OutdoorEnvironment
         fl.rot.y += fl.rotVel.y * dt;
         fl.rot.z += fl.rotVel.z * dt;
 
-        // Land cleanly on the table surface (if over table footprint)
+        // Land cleanly on the pot moss mound (if inside pot rim) OR on the weathered cedar table planks!
+        const inPot = (fl.pos.x / 0.135) * (fl.pos.x / 0.135) + (fl.pos.z / 0.098) * (fl.pos.z / 0.098) < 1.0;
         const overTable =
           Math.abs(fl.pos.x) < tableWidth * 0.48 && Math.abs(fl.pos.z) < tableDepth * 0.48;
-        if (overTable && fl.pos.y <= tableTopY + 0.003) {
-          fl.pos.y = tableTopY + 0.003 + (i % 5) * 0.0004;
-          fl.rot.set(-Math.PI / 2, fl.rot.y, 0);
+        if (inPot && fl.pos.y <= 0.105) {
+          fl.pos.y = 0.103 + (i % 5) * 0.0005;
+          fl.rot.set(-Math.PI / 2 + (Math.random() - 0.5) * 0.22, 0, fl.rot.y);
+          fl.settled = true;
+        } else if (!inPot && overTable && fl.pos.y <= tableTopY + 0.0022) {
+          fl.pos.y = tableTopY + 0.0018 + (i % 5) * 0.0004;
+          fl.rot.set(-Math.PI / 2 + (Math.random() - 0.5) * 0.12, 0, fl.rot.y);
           fl.settled = true;
         } else if (fl.pos.y < -0.78) {
           fl.settled = true;

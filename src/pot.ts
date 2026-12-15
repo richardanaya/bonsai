@@ -298,18 +298,51 @@ export function createBonsaiPot(scene: THREE.Scene, seed = 42): BonsaiPotSystem 
   group.add(pebbleMesh);
 
   // -------------------------------------------------------------------------
-  // 4. Velvety Cushion Moss Patches (Leucobryum) Hugging the Nebari Mound
+  // 4. Velvety Cushion Moss (Yama-goke / Leucobryum) + 8,500 3D Gametophyte Tufts
   // -------------------------------------------------------------------------
   const mossTex = createMossTextures();
+  const mossUniforms = {
+    uWetness: { value: 0.4 },
+  };
+
   const mossMat = new THREE.MeshStandardMaterial({
     map: mossTex.map,
     normalMap: mossTex.normalMap,
-    normalScale: new THREE.Vector2(2.2, 2.2),
+    normalScale: new THREE.Vector2(1.85, 1.85),
     roughnessMap: mossTex.roughnessMap,
-    roughness: 0.96,
+    roughness: 0.94,
     metalness: 0.0,
-    color: new THREE.Color('#c8d4b2'),
+    color: new THREE.Color('#b8c89e'),
   });
+
+  // Asperity grazing-angle velvet rim scatter + macro/micro detail on moss cushion base
+  mossMat.onBeforeCompile = (shader) => {
+    shader.uniforms.uWetness = mossUniforms.uWetness;
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform float uWetness;`,
+      )
+      .replace(
+        '#include <map_fragment>',
+        `#ifdef USE_MAP
+          vec4 macroMoss = texture2D( map, vMapUv );
+          vec4 microMoss = texture2D( map, vMapUv * 2.9 + vec2(0.41, 0.17) );
+          vec3 mossRgb = macroMoss.rgb * (0.72 + microMoss.rgb * 0.56);
+          diffuseColor.rgb *= mossRgb;
+        #endif`,
+      )
+      .replace(
+        '#include <lights_fragment_end>',
+        `#include <lights_fragment_end>
+        // Velvety bryophyte grazing-angle rim sheen (Asperity scattering)
+        float rimNdotV = 1.0 - clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0);
+        float velvetRim = pow(rimNdotV, 3.0);
+        vec3 velvetTint = mix(vec3(0.24, 0.38, 0.09), vec3(0.32, 0.44, 0.18), uWetness);
+        reflectedLight.indirectDiffuse += diffuseColor.rgb * velvetTint * velvetRim * 1.15;`,
+      );
+  };
 
   const mossPatches: Array<{ x: number; z: number; rx: number; rz: number; h: number }> = [
     { x: -0.042, z: 0.018, rx: 0.048, rz: 0.036, h: 0.0105 },
@@ -320,29 +353,206 @@ export function createBonsaiPot(scene: THREE.Scene, seed = 42): BonsaiPotSystem 
     { x: 0.006, z: 0.044, rx: 0.036, rz: 0.024, h: 0.008 },
   ];
 
+  function evalCushionBaseY(mx: number, mz: number): number {
+    const fr = Math.min(0.85, Math.hypot(mx / potRx, mz / potRz));
+    const mound = Math.cos(fr * Math.PI * 0.52) * soilMoundH;
+    return soilBaseY + Math.max(-0.002, mound) - 0.0022;
+  }
+
+  function evalCushionPoint(
+    mp: { x: number; z: number; rx: number; rz: number; h: number },
+    vx: number,
+    vy: number,
+    vz: number,
+  ): { lx: number; ly: number; lz: number } {
+    const horizR = Math.hypot(vx, vz);
+    const lump = 1 + Math.sin(vx * 6 + vz * 8) * 0.14 + Math.cos(vx * 10 - vz * 7) * 0.09;
+    const skirtDrop = horizR > 0.72 ? Math.pow((horizR - 0.72) / 0.28, 1.8) * 0.0055 : 0;
+    const ly = Math.max(-0.004, vy * mp.h * (0.88 + Math.sin(vx * 9 + vz * 5) * 0.12) - skirtDrop);
+    return { lx: vx * mp.rx * lump, ly, lz: vz * mp.rz * lump };
+  }
+
   for (const mp of mossPatches) {
-    const geo = new THREE.SphereGeometry(1, 28, 18, 0, Math.PI * 2, 0, Math.PI * 0.68);
+    const geo = new THREE.SphereGeometry(1, 30, 18, 0, Math.PI * 2, 0, Math.PI * 0.52);
     const attr = geo.attributes.position;
+    const uvAttr = geo.attributes.uv;
     for (let i = 0; i < attr.count; i++) {
       const vx = attr.getX(i);
       const vy = attr.getY(i);
       const vz = attr.getZ(i);
-      const horizR = Math.hypot(vx, vz);
-      // Organic pillowy cushion contour whose outer skirt smoothly tucks INTO the akadama soil (zero hard edge!)
-      const lump = 1 + Math.sin(vx * 6 + vz * 8) * 0.14 + Math.cos(vx * 10 - vz * 7) * 0.09;
-      const skirtDrop = horizR > 0.72 ? Math.pow((horizR - 0.72) / 0.28, 1.8) * 0.0055 : 0;
-      const yVal = Math.max(-0.004, vy * mp.h * (0.88 + Math.sin(vx * 9 + vz * 5) * 0.12) - skirtDrop);
-      attr.setXYZ(i, vx * mp.rx * lump, yVal, vz * mp.rz * lump);
+      const { lx, ly, lz } = evalCushionPoint(mp, vx, vy, vz);
+      attr.setXYZ(i, lx, ly, lz);
+      // Planar world-XZ UV projection eliminates spherical pole stretching on macro close-ups!
+      uvAttr.setXY(i, (mp.x + lx) * 11.5 + 0.5, (mp.z + lz) * 11.5 + 0.5);
     }
+    uvAttr.needsUpdate = true;
     geo.computeVertexNormals();
-    const fr = Math.min(0.85, Math.hypot(mp.x / potRx, mp.z / potRz));
-    const mound = Math.cos(fr * Math.PI * 0.52) * soilMoundH;
+    const baseY = evalCushionBaseY(mp.x, mp.z);
     const mesh = new THREE.Mesh(geo, mossMat);
-    mesh.position.set(mp.x, soilBaseY + Math.max(-0.002, mound) - 0.0022, mp.z);
+    mesh.position.set(mp.x, baseY, mp.z);
     mesh.castShadow = true;
     mesh.receiveShadow = true;
     group.add(mesh);
   }
+
+  // --- 8,200 Instanced 3D Velvety Yama-goke Gametophyte Star-Rosette Tufts ---
+  // Creates a real tactile 2.5mm fuzzy bryophyte carpet & pioneer sprigs tucked between Akadama pebbles!
+  function createMossGametophyteGeometry(): THREE.BufferGeometry {
+    const pos: number[] = [];
+    const norm: number[] = [];
+    const tipAttr: number[] = [];
+    const blades = 4;
+    const h = 0.0026;
+    const spread = 0.00145;
+    const halfW = 0.00048;
+
+    for (let b = 0; b < blades; b++) {
+      const ang = (b / blades) * Math.PI * 2 + 0.35;
+      const ca = Math.cos(ang);
+      const sa = Math.sin(ang);
+      const px = -sa * halfW;
+      const pz = ca * halfW;
+
+      // Base left, base right, arched star-shoot apex
+      pos.push(-px * 0.55, -0.0003, -pz * 0.55);
+      pos.push(px * 0.55, -0.0003, pz * 0.55);
+      pos.push(ca * spread, h, sa * spread);
+
+      // Smooth upward-outward gametophyte normal for soft velvet lighting
+      const nx = ca * 0.38;
+      const ny = 0.92;
+      const nz = sa * 0.38;
+      norm.push(nx, ny, nz, nx, ny, nz, nx * 0.7, 0.96, nz * 0.7);
+      tipAttr.push(0.0, 0.0, 1.0);
+    }
+
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(norm, 3));
+    g.setAttribute('aTip', new THREE.Float32BufferAttribute(tipAttr, 1));
+    return g;
+  }
+
+  const tuftCount = 8200;
+  const tuftGeo = createMossGametophyteGeometry();
+  const tuftMat = new THREE.MeshStandardMaterial({
+    color: '#ffffff',
+    roughness: 0.84,
+    metalness: 0.0,
+    side: THREE.DoubleSide,
+  });
+  tuftMat.onBeforeCompile = (shader) => {
+    shader.uniforms.uWetness = mossUniforms.uWetness;
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        attribute float aTip;
+        varying float vMossTip;`,
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        vMossTip = aTip;`,
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform float uWetness;
+        varying float vMossTip;`,
+      )
+      .replace(
+        '#include <map_fragment>',
+        `#include <map_fragment>
+        // Deep earthy rhizoid base -> bright luminous chlorophyll gametophyte tip!
+        vec3 baseShadow = diffuseColor.rgb * vec3(0.32, 0.36, 0.22);
+        vec3 tipGlow = diffuseColor.rgb * vec3(1.14, 1.24, 0.76);
+        diffuseColor.rgb = mix(baseShadow, tipGlow, smoothstep(0.0, 1.0, vMossTip));`,
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+        // Freshly watered / rain-kissed moss tips catch subtle specular dew sheen
+        roughnessFactor = mix(0.88, 0.32, uWetness * vMossTip * 0.75);`,
+      );
+  };
+
+  const tuftMesh = new THREE.InstancedMesh(tuftGeo, tuftMat, tuftCount);
+  tuftMesh.castShadow = false;
+  tuftMesh.receiveShadow = true;
+  tuftMesh.userData.skipAO = true;
+
+  const tuftBaseColors: THREE.Color[] = [];
+  const upAxis = new THREE.Vector3(0, 1, 0);
+  const tmpNormal = new THREE.Vector3();
+  const tmpQuat = new THREE.Quaternion();
+  const yawQuat = new THREE.Quaternion();
+
+  for (let i = 0; i < tuftCount; i++) {
+    const isPioneer = i >= 7100; // Last 1,100 tufts are tiny pioneer moss sprigs tucked between Akadama granules!
+    const mp = mossPatches[i % mossPatches.length];
+    const baseY = evalCushionBaseY(mp.x, mp.z);
+
+    let wx: number;
+    let wy: number;
+    let wz: number;
+    let sc: number;
+
+    if (!isPioneer) {
+      // Uniform-area disc sampling over the moss cushion dome
+      const rDisc = Math.sqrt(rand()) * 0.96;
+      const ang = rand() * Math.PI * 2;
+      const vx = Math.cos(ang) * rDisc;
+      const vz = Math.sin(ang) * rDisc;
+      const vy = Math.sqrt(Math.max(0.02, 1 - rDisc * rDisc));
+      const { lx, ly, lz } = evalCushionPoint(mp, vx, vy, vz);
+      wx = mp.x + lx;
+      wy = baseY + ly - 0.0002;
+      wz = mp.z + lz;
+
+      tmpNormal.set(vx * 0.42, 1.0, vz * 0.42).normalize();
+      sc = (0.75 + rand() * 0.62) * (1.0 - rDisc * 0.28);
+    } else {
+      // Pioneer moss tufts scattered just outside cushion borders in damp crevices between clay pebbles
+      const ang = rand() * Math.PI * 2;
+      const borderR = 0.94 + rand() * 0.34;
+      const lump = 1 + Math.sin(Math.cos(ang) * 6 + Math.sin(ang) * 8) * 0.12;
+      wx = mp.x + Math.cos(ang) * mp.rx * borderR * lump;
+      wz = mp.z + Math.sin(ang) * mp.rz * borderR * lump;
+      // Keep strictly inside inner pot soil rim
+      const potNorm = Math.hypot(wx / (potRx * 0.86), wz / (potRz * 0.86));
+      if (potNorm > 1.0) {
+        wx /= potNorm;
+        wz /= potNorm;
+      }
+      const fr = Math.min(0.86, Math.hypot(wx / potRx, wz / potRz));
+      wy = soilBaseY + Math.max(-0.002, Math.cos(fr * Math.PI * 0.52) * soilMoundH) + 0.0002;
+      tmpNormal.set((rand() - 0.5) * 0.2, 1.0, (rand() - 0.5) * 0.2).normalize();
+      sc = 0.55 + rand() * 0.50;
+    }
+
+    tmpQuat.setFromUnitVectors(upAxis, tmpNormal);
+    yawQuat.setFromAxisAngle(upAxis, rand() * Math.PI * 2);
+    tmpQuat.multiply(yawQuat);
+
+    dummy.position.set(wx, wy, wz);
+    dummy.quaternion.copy(tmpQuat);
+    dummy.scale.set(sc, sc * (0.82 + rand() * 0.42), sc);
+    dummy.updateMatrix();
+    tuftMesh.setMatrixAt(i, dummy.matrix);
+
+    // Rich botanical Kyoto yama-goke micro-variation (deep forest jade -> sun-warmed chartreuse-olive tips)
+    const gTone = 0.26 + rand() * 0.14;
+    const rTone = gTone * (0.64 + rand() * 0.24);
+    const bTone = gTone * (0.28 + rand() * 0.14);
+    const tCol = new THREE.Color(rTone, gTone, bTone);
+    tuftBaseColors.push(tCol);
+    tuftMesh.setColorAt(i, tCol);
+  }
+  tuftMesh.instanceMatrix.needsUpdate = true;
+  if (tuftMesh.instanceColor) tuftMesh.instanceColor.needsUpdate = true;
+  group.add(tuftMesh);
 
   // Subtle decorative natural river accent stone (suiseki pebble) tucked beside the moss
   const stoneGeo = new THREE.IcosahedronGeometry(0.015, 2);
@@ -485,7 +695,25 @@ export function createBonsaiPot(scene: THREE.Scene, seed = 42): BonsaiPotSystem 
     mossSeasonColor.lerp(new THREE.Color('#dce6ec'), seasonInfo.frostFactor * 0.38);
     mossSeasonColor.multiplyScalar(0.84 + m * 0.18);
     mossMat.color.copy(mossSeasonColor);
-    mossMat.roughness = 0.96 - m * 0.16;
+    mossMat.roughness = 0.94 - m * 0.18;
+    mossUniforms.uWetness.value = m;
+
+    // Tint 3D velvet gametophyte tufts harmoniously across seasons & moisture
+    const tuftSeasonTint =
+      seasonInfo.season === 'spring'
+        ? new THREE.Color(1.04, 1.12, 0.92)
+        : seasonInfo.season === 'summer'
+          ? new THREE.Color(0.96, 1.04, 0.88)
+          : seasonInfo.season === 'autumn'
+            ? new THREE.Color(1.08, 0.98, 0.76)
+            : new THREE.Color(0.88, 0.94, 0.86);
+    tuftSeasonTint.lerp(new THREE.Color('#e4eef5'), seasonInfo.frostFactor * 0.35);
+    const tuftMoistureGain = 0.88 + m * 0.18;
+    for (let i = 0; i < tuftCount; i++) {
+      tmpCol.copy(tuftBaseColors[i]).multiply(tuftSeasonTint).multiplyScalar(tuftMoistureGain);
+      tuftMesh.setColorAt(i, tmpCol);
+    }
+    if (tuftMesh.instanceColor) tuftMesh.instanceColor.needsUpdate = true;
 
     // Slightly darker damp ring on ceramic pot when freshly watered
     ceramicMat.roughness = 0.74 - m * 0.12;

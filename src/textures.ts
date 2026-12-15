@@ -10,6 +10,7 @@ export interface LeafTexturePair {
   greenMap: THREE.Texture;
   autumnMap: THREE.Texture;
   normalMap: THREE.Texture;
+  transMap: THREE.Texture;
 }
 
 const pendingAssetPromises: Promise<void>[] = [];
@@ -413,83 +414,42 @@ export function createCopperWireMaps(seed = 707): {
 }
 
 /**
- * 8. Botanical Macro Japanese Maple (Acer palmatum) Leaf Spray Textures (Nano Banana 3 true RGBA PNGs!)
- * Returns both Summer Green and Peak Autumn Crimson photographic RGBA sprites + derived venation normal map!
+ * 8. Botanical Macro Single-Leaf Japanese Maple (Acer palmatum) 4-Map PBR Suite:
+ * - greenMap:  1024x1024 Voronoi-dilated RGBA summer emerald-jade single 7-lobed leaf (zero mipmap fringe!)
+ * - autumnMap: 1024x1024 Voronoi-dilated RGBA pixel-registered peak Kyoto momiji single leaf
+ * - normalMap: 1024x1024 multi-scale primary/secondary/reticulate venation tangent-space normal map
+ * - transMap:  1024x1024 biophysical optical map (R = vascular vein density, G = margin/tip pigment field, B = cuticle micro-roughness)
  */
 export function createMapleLeafTextures(): LeafTexturePair {
   const loader = new THREE.TextureLoader();
 
-  let resolveGreen!: () => void;
-  let resolveAutumn!: () => void;
-  let resolveNorm!: () => void;
-  trackAssetPromise(new Promise<void>((res) => { resolveGreen = res; }));
-  trackAssetPromise(new Promise<void>((res) => { resolveAutumn = res; }));
-  trackAssetPromise(new Promise<void>((res) => { resolveNorm = res; }));
+  function loadTracked(url: string, isColor: boolean): THREE.Texture {
+    let resolveTex!: () => void;
+    trackAssetPromise(new Promise<void>((res) => { resolveTex = res; }));
+    const tex = loader.load(
+      url,
+      (t) => {
+        t.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+        t.wrapS = THREE.ClampToEdgeWrapping;
+        t.wrapT = THREE.ClampToEdgeWrapping;
+        t.anisotropy = 8;
+        t.needsUpdate = true;
+        resolveTex();
+      },
+      undefined,
+      () => resolveTex(),
+    );
+    tex.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+    tex.wrapS = THREE.ClampToEdgeWrapping;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
+    tex.anisotropy = 8;
+    return tex;
+  }
 
-  const greenMap = loader.load(
-    './textures/maple-leaf-green.webp',
-    (tex) => {
-      tex.colorSpace = THREE.SRGBColorSpace;
-      tex.anisotropy = 8;
-      tex.needsUpdate = true;
-      resolveGreen();
-    },
-    undefined,
-    () => resolveGreen(),
-  );
-  greenMap.colorSpace = THREE.SRGBColorSpace;
-  greenMap.anisotropy = 8;
-
-  const autumnMap = loader.load(
-    './textures/maple-leaf-autumn.webp',
-    (tex) => {
-      tex.colorSpace = THREE.SRGBColorSpace;
-      tex.anisotropy = 8;
-      tex.needsUpdate = true;
-      resolveAutumn();
-    },
-    undefined,
-    () => resolveAutumn(),
-  );
-  autumnMap.colorSpace = THREE.SRGBColorSpace;
-  autumnMap.anisotropy = 8;
-
-  // Derive leaf venation normal map directly from green maple sprite on fixed 512x512 canvas
-  const S = 512;
-  const normCanvas = document.createElement('canvas');
-  normCanvas.width = S;
-  normCanvas.height = S;
-  const nCtx = normCanvas.getContext('2d')!;
-  nCtx.fillStyle = 'rgb(128,128,255)';
-  nCtx.fillRect(0, 0, S, S);
-
-  const normalMap = new THREE.CanvasTexture(normCanvas);
-  normalMap.wrapS = THREE.ClampToEdgeWrapping;
-  normalMap.wrapT = THREE.ClampToEdgeWrapping;
-  normalMap.anisotropy = 8;
-
-  const img = new Image();
-  img.crossOrigin = 'anonymous';
-  img.onload = () => {
-    const tmp = document.createElement('canvas');
-    tmp.width = S;
-    tmp.height = S;
-    const tCtx = tmp.getContext('2d')!;
-    tCtx.drawImage(img, 0, 0, S, S);
-    const data = tCtx.getImageData(0, 0, S, S).data;
-    const heights = new Float32Array(S * S);
-    for (let i = 0; i < S * S; i++) {
-      const a = data[i * 4 + 3] / 255;
-      const lum = (data[i * 4] * 0.3 + data[i * 4 + 1] * 0.59 + data[i * 4 + 2] * 0.11) / 255;
-      heights[i] = lum * a;
-    }
-    const built = heightFieldToNormalCanvas(heights, S, S, 2.2);
-    nCtx.drawImage(built, 0, 0);
-    normalMap.needsUpdate = true;
-    resolveNorm();
+  return {
+    greenMap: loadTracked('./textures/maple-single-green.webp', true),
+    autumnMap: loadTracked('./textures/maple-single-autumn.webp', true),
+    normalMap: loadTracked('./textures/maple-single-normal.webp', false),
+    transMap: loadTracked('./textures/maple-single-trans.webp', false),
   };
-  img.onerror = () => resolveNorm();
-  img.src = './textures/maple-leaf-green.webp';
-
-  return { greenMap, autumnMap, normalMap };
 }
