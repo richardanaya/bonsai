@@ -8,7 +8,7 @@ export interface OutdoorEnvironment {
   hemiLight: THREE.HemisphereLight;
   fillLight: THREE.DirectionalLight;
   tableTopY: number;
-  updateAtmosphere: (seasonInfo: SeasonInfo, hourOfDay: number, dt: number) => void;
+  updateAtmosphere: (seasonInfo: SeasonInfo, hourOfDay: number, dt: number, dayOfYear?: number) => void;
   spawnFallingLeaf: (worldPos: THREE.Vector3, color: THREE.Color) => void;
   clearFallingLeaves: () => void;
   updatePMREM: (renderer: THREE.WebGLRenderer, seasonInfo: SeasonInfo, hourOfDay: number) => void;
@@ -42,6 +42,7 @@ export function createOutdoorEnvironment(scene: THREE.Scene): OutdoorEnvironment
     uGroundColor: { value: new THREE.Color('#5a5348') },
     uSunDir: { value: new THREE.Vector3(0.55, 0.65, 0.52).normalize() },
     uSunColor: { value: new THREE.Color('#fff4dd') },
+    uOvercast: { value: 0.15 },
   };
 
   const skyGeo = new THREE.SphereGeometry(28, 32, 24);
@@ -63,6 +64,7 @@ export function createOutdoorEnvironment(scene: THREE.Scene): OutdoorEnvironment
       uniform vec3 uGroundColor;
       uniform vec3 uSunDir;
       uniform vec3 uSunColor;
+      uniform float uOvercast;
       varying vec3 vWorldPos;
 
       float hash(vec2 p) {
@@ -96,19 +98,22 @@ export function createOutdoorEnvironment(scene: THREE.Scene): OutdoorEnvironment
         if (h >= 0.0) {
           float t = pow(clamp(h, 0.0, 1.0), 0.55);
           col = mix(uHorizonColor, uTopColor, t);
-          // Soft realistic outdoor cumulus wisps
+          // Soft Pacific Northwest cumulus & marine stratus clouds driven by Portland overcast factor
           vec2 cloudUV = dir.xz / (h + 0.22) * 1.4;
-          float c = smoothstep(0.52, 0.84, fbm(cloudUV));
-          float cloudFade = smoothstep(0.02, 0.28, h);
-          col = mix(col, mix(uHorizonColor, vec3(1.0), 0.65), c * cloudFade * 0.42);
+          float n = fbm(cloudUV);
+          float c = smoothstep(mix(0.54, 0.20, uOvercast), mix(0.84, 0.68, uOvercast), n);
+          float cloudFade = smoothstep(0.02, 0.25, h);
+          vec3 cloudCol = mix(mix(uHorizonColor, vec3(1.0), 0.62), vec3(0.76, 0.79, 0.82), uOvercast);
+          col = mix(col, cloudCol, c * cloudFade * mix(0.38, 0.92, uOvercast));
         } else {
           col = mix(uHorizonColor * 0.85, uGroundColor, clamp(-h * 3.5, 0.0, 1.0));
         }
 
-        // Solar glow + sun disc (great for realistic metallic copper IBL reflections!)
+        // Solar glow + sun disc (softens smoothly through Portland overcast clouds)
+        float sunVis = 1.0 - uOvercast * 0.82;
         float sunDot = max(dot(dir, normalize(uSunDir)), 0.0);
-        col += uSunColor * pow(sunDot, 12.0) * 0.28;
-        col += uSunColor * pow(sunDot, 220.0) * 1.65;
+        col += uSunColor * pow(sunDot, 12.0) * 0.28 * sunVis;
+        col += uSunColor * pow(sunDot, 220.0) * 1.65 * sunVis;
 
         gl_FragColor = vec4(col, 1.0);
       }
@@ -454,6 +459,28 @@ export function createOutdoorEnvironment(scene: THREE.Scene): OutdoorEnvironment
   ambMesh.userData.skipAO = true;
   group.add(ambMesh);
 
+  // Fine Pacific Northwest Portland Rain Streaks (delicate silver mist/drizzle!)
+  const maxRain = 160;
+  const rainGeo = new THREE.PlaneGeometry(0.0009, 0.058);
+  const rainMat = new THREE.MeshBasicMaterial({
+    color: '#dce6f0',
+    transparent: true,
+    opacity: 0.0,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const rainMesh = new THREE.InstancedMesh(rainGeo, rainMat, maxRain);
+  rainMesh.frustumCulled = false;
+  rainMesh.userData.skipAO = true;
+  group.add(rainMesh);
+
+  const rainData = Array.from({ length: maxRain }, (_, i) => ({
+    x: ((Math.sin(i * 43.17) * 0.5)) * 2.2,
+    y: Math.random() * 1.5,
+    z: ((Math.cos(i * 19.73) * 0.5)) * 1.4,
+    speed: 1.9 + (i % 6) * 0.22,
+  }));
+
   const ambData = Array.from({ length: maxAmbient }, (_, i) => ({
     x: (Math.sin(i * 12.9898) * 0.5) * 3.2,
     y: Math.random() * 1.6,
@@ -563,19 +590,100 @@ export function createOutdoorEnvironment(scene: THREE.Scene): OutdoorEnvironment
   // 8. Seasonal + Time-of-Day Atmosphere Updater
   // -------------------------------------------------------------------------
   let animTime = 0;
+  let smoothWetness = 0;
 
-  function updateAtmosphere(seasonInfo: SeasonInfo, hourOfDay: number, dt: number) {
+  /**
+   * Computes authentic Portland, Oregon (45.5° N) weather state for a given dayOfYear:
+   * - Dry, radiant, long sun-drenched summers (Jul–Sep)
+   * - Crisp golden early Oct -> misty Pacific Northwest rain in late Oct–Feb
+   * - Rare brief winter snow/frost cold snaps in Jan/Feb (~15% of winter days)
+   * - Spring showers & "Juneuary" marine overcast alternating cleanly with sunbreaks
+   */
+  function getPortlandWeather(dayOfYear: number): {
+    overcast: number;
+    rainIntensity: number;
+    snowIntensity: number;
+    frostAmount: number;
+    sunrise: number;
+    sunset: number;
+  } {
+    const d = ((dayOfYear % 365) + 365) % 365;
+    // Day 0 = March 20 (Vernal Equinox), Day 93 = June 21 (Summer Solstice), Day 276 = Dec 21 (Winter Solstice)
+    const calDay = (d + 79) % 365; // Jan 1 = 0, Jul 1 = 181, Nov 1 = 304
+
+    // True 45.5° N Portland daylight curve (June 21: ~5:22–21:03; Dec 21: ~7:48–16:28)
+    const solsticeWave = Math.sin((d / 365) * Math.PI * 2); // +1 at Jun 21, -1 at Dec 21
+    const sunrise = 6.6 - solsticeWave * 1.25;
+    const sunset = 18.8 + solsticeWave * 2.25;
+
+    // Real Portland monthly wet/cloudy propensity (0 = dry sunny July/Aug, 1 = wet misty Nov/Dec/Jan)
+    // Peak wet around Dec 1 (calDay 335), driest around Jul 28 (calDay 208)
+    const seasonalWet = 0.5 + 0.5 * Math.cos(((calDay - 335) / 365) * Math.PI * 2);
+    // Sharpen Portland's famously dry summer trough (Jul-Sep)
+    const baseRainProb = Math.pow(seasonalWet, 1.55);
+
+    // Deterministic multi-day Pacific Northwest frontal wave (3-to-7 day weather systems!)
+    const frontWave =
+      0.5 +
+      0.30 * Math.sin(d * 0.92 + 0.6) +
+      0.16 * Math.sin(d * 2.15 + 1.9) +
+      0.08 * Math.cos(d * 4.3);
+
+    // Overcast & rain intensity
+    const rainSignal = baseRainProb * 0.78 + frontWave * 0.42 - 0.56;
+    const isDrySummer = calDay >= 182 && calDay <= 258; // July 2 – Sept 15: Portland's legendary dry summer!
+    const rawRain = isDrySummer ? Math.max(0, rainSignal - 0.35) : Math.max(0, rainSignal);
+    const rainPower = Math.min(1, rawRain * 2.4);
+
+    // Rare Portland winter cold-snap snow/frost (mostly late Dec – mid Feb when cold east gorge wind meets moisture)
+    const inColdWindow = calDay <= 52 || calDay >= 348;
+    const coldSnap = inColdWindow && Math.sin(d * 1.45 + 2.1) > 0.62;
+    const snowIntensity = coldSnap ? Math.min(1, 0.35 + rainPower * 0.65) : 0;
+    const rainIntensity = coldSnap ? 0 : rainPower;
+    const frostAmount = coldSnap ? 0.68 : inColdWindow ? Math.max(0, (1 - rainPower) * 0.22) : 0;
+
+    const overcast = Math.max(
+      0,
+      Math.min(1, baseRainProb * 0.48 + rainPower * 0.52 + snowIntensity * 0.45 + (frontWave - 0.5) * 0.35),
+    );
+
+    return { overcast, rainIntensity, snowIntensity, frostAmount, sunrise, sunset };
+  }
+
+  function updateAtmosphere(
+    seasonInfo: SeasonInfo,
+    hourOfDay: number,
+    dt: number,
+    dayOfYear = 118,
+  ) {
     animTime += dt;
 
-    // Clamp effective visual daylight hour softly or allow realistic dawn->dusk->evening porch light
+    const wx = getPortlandWeather(dayOfYear);
+    skyUniforms.uOvercast.value = wx.overcast;
+
+    // Smooth cedar wood rain-wetness (darkens & gains realistic damp satin sheen during Portland rain!)
+    const targetWet = Math.min(1, wx.rainIntensity * 1.25 + wx.overcast * 0.15);
+    smoothWetness += (targetWet - smoothWetness) * Math.min(1, dt * 1.5);
+    for (let i = 0; i < plankMaterials.length; i++) {
+      const baseTint = new THREE.Color(plankTints[i % plankTints.length]);
+      baseTint.multiplyScalar(1 - smoothWetness * 0.30);
+      plankMaterials[i].color.copy(baseTint);
+      plankMaterials[i].roughness = 0.94 - smoothWetness * 0.46;
+    }
+
+    // Authentic 45.5° N Portland sun arc
     const h = ((hourOfDay % 24) + 24) % 24;
-    // Map 6:00..20:00 to sun arc 0..PI; at night keep gentle moonlit/porch lamp visibility so bonsai stays gorgeous!
-    const dayArc = Math.max(0, Math.min(1, (h - 5.5) / 14.5));
-    const isNight = h < 5.5 || h > 20.0;
-    const sunElev = isNight
-      ? 0.42
-      : Math.max(0.18, Math.sin(dayArc * Math.PI) * (seasonInfo.season === 'winter' ? 0.72 : seasonInfo.season === 'summer' ? 1.15 : 0.94));
-    const sunAzim = isNight ? -0.6 : -1.05 + dayArc * 2.15;
+    const dayLen = Math.max(8, wx.sunset - wx.sunrise);
+    const dayArc = Math.max(0, Math.min(1, (h - wx.sunrise) / dayLen));
+    const isNight = h < wx.sunrise || h > wx.sunset;
+    const maxElev =
+      seasonInfo.season === 'summer'
+        ? 1.18
+        : seasonInfo.season === 'winter'
+          ? 0.54
+          : 0.88;
+    const sunElev = isNight ? 0.42 : Math.max(0.14, Math.sin(dayArc * Math.PI) * maxElev);
+    const sunAzim = isNight ? -0.6 : -1.12 + dayArc * 2.24;
 
     const sunDir = new THREE.Vector3(
       Math.sin(sunAzim) * Math.cos(sunElev),
@@ -586,96 +694,128 @@ export function createOutdoorEnvironment(scene: THREE.Scene): OutdoorEnvironment
     sunLight.position.copy(sunDir).multiplyScalar(3.4);
     skyUniforms.uSunDir.value.copy(sunDir);
 
-    // Seasonal sky & light color palettes
+    // Pacific Northwest / Portland seasonal palettes
     const palettes = {
       spring: {
-        top: new THREE.Color('#4783c6'),
-        horizon: new THREE.Color('#ddebf5'),
-        sun: new THREE.Color('#fff5e1'),
-        hemiSky: new THREE.Color('#cfe5ff'),
-        hemiGround: new THREE.Color('#7f6952'),
-        hedge: new THREE.Color('#49693a'),
-        sunIntensity: 3.1,
+        top: new THREE.Color('#4780be'),
+        horizon: new THREE.Color('#dce9f3'),
+        sun: new THREE.Color('#fff5e4'),
+        hemiSky: new THREE.Color('#cde2f7'),
+        hemiGround: new THREE.Color('#7b6854'),
+        sunIntensity: 3.05,
       },
       summer: {
-        top: new THREE.Color('#2d6cb8'),
-        horizon: new THREE.Color('#d2e6f7'),
-        sun: new THREE.Color('#fffaf0'),
+        top: new THREE.Color('#2a6ab6'),
+        horizon: new THREE.Color('#d4e7f7'),
+        sun: new THREE.Color('#fff9ee'),
         hemiSky: new THREE.Color('#c8e4ff'),
         hemiGround: new THREE.Color('#7d664c'),
-        hedge: new THREE.Color('#35522a'),
         sunIntensity: 3.45,
       },
       autumn: {
-        top: new THREE.Color('#4d73a3'),
-        horizon: new THREE.Color('#ebd8c2'),
-        sun: new THREE.Color('#ffddb0'),
-        hemiSky: new THREE.Color('#e0d8cc'),
-        hemiGround: new THREE.Color('#805d42'),
-        hedge: new THREE.Color('#6b5a34'),
-        sunIntensity: 2.85,
+        top: new THREE.Color('#4e719c'),
+        horizon: new THREE.Color('#e6d7c4'),
+        sun: new THREE.Color('#ffdcb0'),
+        hemiSky: new THREE.Color('#d8d6d0'),
+        hemiGround: new THREE.Color('#7b5d44'),
+        sunIntensity: 2.75,
       },
       winter: {
-        top: new THREE.Color('#5a7591'),
-        horizon: new THREE.Color('#d7e1ea'),
-        sun: new THREE.Color('#eef4ff'),
-        hemiSky: new THREE.Color('#cad8e6'),
-        hemiGround: new THREE.Color('#78787a'),
-        hedge: new THREE.Color('#444f42'),
-        sunIntensity: 2.35,
+        top: new THREE.Color('#5a728a'),
+        horizon: new THREE.Color('#cfd8e0'),
+        sun: new THREE.Color('#e8eff7'),
+        hemiSky: new THREE.Color('#c4d0dc'),
+        hemiGround: new THREE.Color('#6f6d6c'),
+        sunIntensity: 2.15,
       },
     };
 
     const pal = palettes[seasonInfo.season];
+    const overcastSky = new THREE.Color('#9ea9b3');
+    const overcastHor = new THREE.Color('#cbd2d8');
 
-    // Golden-hour warmth near sunrise/sunset
-    const golden = isNight ? 0 : Math.pow(1 - Math.min(1, Math.sin(dayArc * Math.PI) * 1.65), 2);
+    // Golden-hour warmth near sunrise/sunset (softened by overcast marine layer)
+    const golden = isNight
+      ? 0
+      : Math.pow(1 - Math.min(1, Math.sin(dayArc * Math.PI) * 1.65), 2) * (1 - wx.overcast * 0.7);
     const warmGold = new THREE.Color('#ffb870');
-    const nightTop = new THREE.Color('#182438');
-    const nightHor = new THREE.Color('#2c3c52');
+    const nightTop = new THREE.Color('#152032');
+    const nightHor = new THREE.Color('#26354a');
 
     if (isNight) {
       skyUniforms.uTopColor.value.copy(nightTop);
       skyUniforms.uHorizonColor.value.copy(nightHor);
       skyUniforms.uSunColor.value.set('#b8d0f2');
       sunLight.color.set('#d2e0f5');
-      sunLight.intensity = 1.15; // Soft moonlight + exterior porch lamp
-      hemiLight.color.set('#556b8c');
-      hemiLight.groundColor.set('#4d3e30');
+      sunLight.intensity = 1.1;
+      hemiLight.color.set('#536885');
+      hemiLight.groundColor.set('#4a3c2e');
       hemiLight.intensity = 0.72;
-      fillLight.color.set('#ffcf96'); // Warm house porch sconce bounce!
+      fillLight.color.set('#ffcf96');
       fillLight.intensity = 0.85;
     } else {
-      skyUniforms.uTopColor.value.copy(pal.top).lerp(new THREE.Color('#5a6885'), golden * 0.45);
-      skyUniforms.uHorizonColor.value.copy(pal.horizon).lerp(new THREE.Color('#f4c79d'), golden * 0.65);
-      skyUniforms.uSunColor.value.copy(pal.sun).lerp(warmGold, golden * 0.6);
-      sunLight.color.copy(pal.sun).lerp(warmGold, golden * 0.55);
-      sunLight.intensity = pal.sunIntensity * (1 - golden * 0.28);
-      hemiLight.color.copy(pal.hemiSky);
+      const topCol = pal.top.clone().lerp(overcastSky, wx.overcast * 0.82).lerp(new THREE.Color('#5a6885'), golden * 0.42);
+      const horCol = pal.horizon.clone().lerp(overcastHor, wx.overcast * 0.78).lerp(new THREE.Color('#f4c79d'), golden * 0.62);
+      skyUniforms.uTopColor.value.copy(topCol);
+      skyUniforms.uHorizonColor.value.copy(horCol);
+      skyUniforms.uSunColor.value.copy(pal.sun).lerp(warmGold, golden * 0.58);
+      sunLight.color.copy(pal.sun).lerp(new THREE.Color('#e2e8ee'), wx.overcast * 0.65).lerp(warmGold, golden * 0.52);
+      // Soft overcast Pacific Northwest light reduces harsh directional sun & raises soft diffuse sky light!
+      sunLight.intensity = pal.sunIntensity * (1 - wx.overcast * 0.62) * (1 - golden * 0.25);
+      hemiLight.color.copy(pal.hemiSky).lerp(new THREE.Color('#cfd8e0'), wx.overcast * 0.6);
       hemiLight.groundColor.copy(pal.hemiGround);
-      hemiLight.intensity = 0.92;
-      fillLight.color.set('#f2dec4');
-      fillLight.intensity = 0.52;
+      hemiLight.intensity = 0.92 + wx.overcast * 0.45;
+      fillLight.color.set('#ebe0d2');
+      fillLight.intensity = 0.52 + wx.overcast * 0.22;
     }
 
     if (scene.fog instanceof THREE.FogExp2) {
       scene.fog.color.copy(skyUniforms.uHorizonColor.value);
+      scene.fog.density = 0.036 + wx.overcast * 0.022 + wx.rainIntensity * 0.015;
     }
 
-    // Update winter frost patches on the wooden table
-    frostMat.opacity = seasonInfo.frostFactor * 0.72;
+    // Rare Portland winter frost patches on wooden table during cold snaps
+    frostMat.opacity = wx.frostAmount * 0.68;
 
-    // Update ambient seasonal particles (snow in winter, soft blossom motes in spring, subtle sun dust in summer)
-    const isWinter = seasonInfo.season === 'winter';
-    const isSpring = seasonInfo.season === 'spring';
-    const visibleCount = isWinter
-      ? Math.floor(maxAmbient * (0.4 + seasonInfo.frostFactor * 0.6))
-      : isSpring
-        ? 38
-        : 18;
+    // 1. Portland Fine Rain / Drizzle Streaks
+    const rainCount = Math.floor(maxRain * wx.rainIntensity);
+    rainMat.opacity = wx.rainIntensity * 0.19;
+    for (let i = 0; i < maxRain; i++) {
+      if (i >= rainCount) {
+        dummy.scale.set(0, 0, 0);
+        dummy.updateMatrix();
+        rainMesh.setMatrixAt(i, dummy.matrix);
+        continue;
+      }
+      const r = rainData[i];
+      r.y -= r.speed * dt;
+      r.x += 0.14 * dt; // Gentle coastal breeze tilt
+      if (r.y < 0.0) {
+        r.y = 1.35 + Math.random() * 0.35;
+        r.x = (Math.random() - 0.5) * 2.2;
+        r.z = (Math.random() - 0.5) * 1.2;
+      }
+      dummy.position.set(r.x, r.y, r.z);
+      dummy.rotation.set(0, 0, -0.075);
+      dummy.scale.set(1, 0.8 + wx.rainIntensity * 0.5, 1);
+      dummy.updateMatrix();
+      rainMesh.setMatrixAt(i, dummy.matrix);
+    }
+    rainMesh.instanceMatrix.needsUpdate = true;
 
-    ambMat.color.set(isWinter ? '#f5f9ff' : isSpring ? '#ffeef2' : '#fff7dc');
-    ambMat.opacity = isWinter ? 0.78 : isSpring ? 0.48 : 0.24;
+    // 2. Snowflakes (rare Portland cold snaps) OR Spring blossom/pollen motes on dry days
+    const isSnowing = wx.snowIntensity > 0.05;
+    const isSpringSun = seasonInfo.season === 'spring' && wx.rainIntensity < 0.15;
+    const visibleCount = isSnowing
+      ? Math.floor(maxAmbient * (0.35 + wx.snowIntensity * 0.65))
+      : isSpringSun
+        ? 34
+        : wx.rainIntensity < 0.1
+          ? 14
+          : 0;
+
+    ambMat.color.set(isSnowing ? '#f5f9ff' : isSpringSun ? '#ffeef2' : '#fff7dc');
+    ambMat.opacity = isSnowing ? 0.78 : isSpringSun ? 0.45 : 0.22;
 
     for (let i = 0; i < maxAmbient; i++) {
       if (i >= visibleCount) {
@@ -685,7 +825,7 @@ export function createOutdoorEnvironment(scene: THREE.Scene): OutdoorEnvironment
         continue;
       }
       const p = ambData[i];
-      p.y -= p.speed * dt * (isWinter ? 1.45 : 0.45);
+      p.y -= p.speed * dt * (isSnowing ? 1.45 : 0.45);
       p.x += Math.sin(animTime * 0.9 + p.phase) * dt * 0.06;
       if (p.y < -0.15) {
         p.y = 1.45 + Math.random() * 0.4;
@@ -694,7 +834,7 @@ export function createOutdoorEnvironment(scene: THREE.Scene): OutdoorEnvironment
       }
       dummy.position.set(p.x, p.y, p.z);
       dummy.rotation.set(animTime + p.phase, animTime * 0.7 + p.phase, 0);
-      const s = isWinter ? 0.65 : isSpring ? 0.85 : 0.35;
+      const s = isSnowing ? 0.65 : isSpringSun ? 0.85 : 0.35;
       dummy.scale.set(s, s, s);
       dummy.updateMatrix();
       ambMesh.setMatrixAt(i, dummy.matrix);

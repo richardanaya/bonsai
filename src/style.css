@@ -68,29 +68,28 @@ body.hover-wired #canvas-root canvas { cursor: grab; }
 body.dragging #canvas-root canvas { cursor: grabbing !important; }
 body.hover-prop #canvas-root canvas { cursor: pointer !important; }
 
-/* Pure Floating Wabi-Sabi Date & Hairline Time Slider (Sumi-ink by day, warm ivory at dusk) */
+/* Natural, Subtle Wabi-Sabi Corner Wash + Floating Mincho/Garamond Typography & Hairline Slider */
 .time-card {
   position: fixed;
-  right: 32px;
-  bottom: 24px;
+  right: 0;
+  bottom: 0;
   z-index: 20;
-  width: 218px;
-  padding: 0;
-  background: none;
+  width: 288px;
+  padding: 36px 32px 24px 52px;
+  background: radial-gradient(
+    ellipse 110% 110% at 88% 88%,
+    rgba(16, 13, 10, 0.62) 0%,
+    rgba(16, 13, 10, 0.36) 52%,
+    rgba(16, 13, 10, 0.0) 82%
+  );
   border: none;
   border-radius: 0;
   box-shadow: none;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  color: rgba(28, 22, 17, 0.88);
-  text-shadow: 0 1px 12px rgba(255, 250, 242, 0.65);
-  transition: color 0.5s ease;
-}
-
-body.is-night .time-card {
-  color: rgba(250, 244, 234, 0.92);
-  text-shadow: 0 1px 10px rgba(8, 7, 6, 0.82);
+  color: rgba(252, 247, 238, 0.96);
+  text-shadow: 0 1px 6px rgba(10, 8, 6, 0.55);
 }
 
 .clock-header {
@@ -109,16 +108,18 @@ body.is-night .time-card {
 .month-jp {
   font-family: 'Shippori Mincho', 'Hiragino Mincho ProN', 'Yu Mincho', serif;
   font-size: 16.5px;
-  font-weight: 500;
+  font-weight: 400;
   letter-spacing: 0.08em;
+  color: rgba(247, 212, 178, 0.98);
   line-height: 1;
 }
 
 .date-en {
   font-family: 'Cormorant Garamond', Georgia, serif;
   font-size: 16.5px;
-  font-weight: 500;
+  font-weight: 400;
   letter-spacing: 0.05em;
+  color: rgba(252, 247, 238, 0.95);
   line-height: 1;
 }
 
@@ -128,7 +129,7 @@ body.is-night .time-card {
   font-weight: 400;
   letter-spacing: 0.08em;
   font-variant-numeric: tabular-nums;
-  opacity: 0.78;
+  color: rgba(252, 247, 238, 0.78);
 }
 
 .slider-row {
@@ -143,13 +144,9 @@ body.is-night .time-card {
   flex: 1;
   height: 1px;
   border-radius: 0;
-  background: rgba(28, 22, 17, 0.45);
+  background: rgba(252, 247, 238, 0.5);
   outline: none;
   cursor: pointer;
-}
-
-body.is-night .speed-slider {
-  background: rgba(250, 244, 234, 0.48);
 }
 
 .speed-slider::-webkit-slider-thumb {
@@ -158,32 +155,26 @@ body.is-night .speed-slider {
   width: 2px;
   height: 12px;
   border-radius: 0.5px;
-  background: rgba(28, 22, 17, 0.9);
+  background: #fcf7ee;
   border: none;
+  box-shadow: 0 0 6px rgba(10, 8, 6, 0.7);
   cursor: pointer;
   transition: height 0.14s ease, background 0.14s ease;
 }
 
-body.is-night .speed-slider::-webkit-slider-thumb {
-  background: rgba(252, 246, 236, 0.94);
-}
-
 .speed-slider::-webkit-slider-thumb:hover {
   height: 15px;
-  background: #9e4b22;
+  background: #f2be92;
 }
 
 .speed-slider::-moz-range-thumb {
   width: 2px;
   height: 12px;
   border-radius: 0.5px;
-  background: rgba(28, 22, 17, 0.9);
+  background: #fcf7ee;
   border: none;
+  box-shadow: 0 0 6px rgba(10, 8, 6, 0.7);
   cursor: pointer;
-}
-
-body.is-night .speed-slider::-moz-range-thumb {
-  background: rgba(252, 246, 236, 0.94);
 }
 
 .speed-label {
@@ -191,10 +182,10 @@ body.is-night .speed-slider::-moz-range-thumb {
   text-align: right;
   font-family: 'Cormorant Garamond', Georgia, serif;
   font-size: 14px;
-  font-weight: 500;
+  font-weight: 400;
   letter-spacing: 0.06em;
   font-variant-numeric: tabular-nums;
-  opacity: 0.82;
+  color: rgba(252, 247, 238, 0.86);
 }
 
 /* Quiet Base-Root Restart Confirmation Dialog */

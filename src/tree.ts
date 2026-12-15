@@ -788,7 +788,14 @@ export function createBonsaiTreeSystem(
     const knotRadii: number[] = [];
 
     const firstTf = transforms.get(chain[0].id)!;
-    if (!isRoot) {
+    if (isMainTrunk) {
+      // Deep vertical subterranean rootstock anchor straight below the soil mound so even extreme 65° cascade trunk bends
+      // curve smoothly out of the moss without EVER exposing an open bottom ring or stray polygon!
+      knots.push(new THREE.Vector3(0, soilCenterY - 0.056, 0));
+      knotRadii.push(firstTf.baseRadius * 1.38);
+      knots.push(new THREE.Vector3(0, soilCenterY - 0.016, 0));
+      knotRadii.push(firstTf.baseRadius * 1.24);
+    } else if (!isRoot) {
       knots.push(firstTf.startPos.clone());
       knotRadii.push(firstTf.baseRadius);
     }
@@ -835,10 +842,12 @@ export function createBonsaiTreeSystem(
 
     // Write smooth chain sub-curve points back onto each node's transform so copper wire hugs bark 100%!
     if (!isRoot) {
+      const knotOffset = isMainTrunk ? 1 : 0;
+      const segTotal = Math.max(1, knots.length - 1);
       for (let ci = 0; ci < chain.length; ci++) {
         const tf = transforms.get(chain[ci].id)!;
-        const u0 = ci / chain.length;
-        const u1 = (ci + 1) / chain.length;
+        const u0 = (ci + knotOffset) / segTotal;
+        const u1 = (ci + 1 + knotOffset) / segTotal;
         const subPts: THREE.Vector3[] = [];
         for (let k = 0; k <= 6; k++) {
           subPts.push(curve.getPoint(u0 + (u1 - u0) * (k / 6)));
@@ -848,8 +857,8 @@ export function createBonsaiTreeSystem(
         tf.midPos.copy(subPts[3]);
         tf.endPos.copy(subPts[6]);
         // Match radii seamlessly at joints
-        const rStart = knotRadii[ci];
-        const rEnd = knotRadii[ci + 1];
+        const rStart = knotRadii[ci + knotOffset];
+        const rEnd = knotRadii[ci + 1 + knotOffset];
         tf.baseRadius = rStart;
         tf.tipRadius = rEnd;
       }
@@ -904,9 +913,9 @@ export function createBonsaiTreeSystem(
       let r = knotRadii[k0] * (1 - smoothFrac) + knotRadii[k1] * smoothFrac;
 
       // Graceful sculptural root-flare buttress at the base of the trunk (nebari!)
-      if (isMainTrunk && u < 0.22) {
-        const flare = Math.pow(1 - u / 0.22, 2.2);
-        r *= 1 + flare * 0.62;
+      if (isMainTrunk && u < 0.28) {
+        const flare = Math.pow(1 - u / 0.28, 2.0);
+        r *= 1 + flare * 0.28;
       } else if (!isMainTrunk && !isRoot && u < 0.14) {
         // Subtle organic branch collar flare into parent limb
         const collar = Math.pow(1 - u / 0.14, 2.0);
@@ -950,6 +959,15 @@ export function createBonsaiTreeSystem(
         indices.push(a, b, c);
         indices.push(b, d, c);
       }
+    }
+
+    // Close bottom ring cleanly so an extreme bend can never reveal an open hollow tube
+    const botCenterIdx = positions.length / 3;
+    const botPt = points[0];
+    positions.push(botPt.x, botPt.y, botPt.z);
+    uvs.push(0.5, 0.0);
+    for (let j = 0; j < radialSegs; j++) {
+      indices.push(j + 1, j, botCenterIdx);
     }
 
     // Close branch tip cleanly with outward (+T) normal

@@ -94,7 +94,7 @@ if (loaded.wasRestored && loaded.elapsedRealSeconds > 5 && state.timeSpeed > 0) 
 
 // Initial build & HDRI sky PMREM bake
 let seasonInfo = getSeasonInfo(state.totalSimDays, state.dayOfYear);
-env.updateAtmosphere(seasonInfo, state.hourOfDay, 0.016);
+env.updateAtmosphere(seasonInfo, state.hourOfDay, 0.016, state.dayOfYear);
 env.updatePMREM(renderer, seasonInfo, state.hourOfDay);
 pot.updatePotState(state.soilMoisture, seasonInfo);
 tree.rebuildGeometry(state, seasonInfo);
@@ -130,7 +130,7 @@ function replantFreshBonsai() {
   state.soilMoisture = 0.78;
   seasonInfo = getSeasonInfo(state.totalSimDays, state.dayOfYear);
   env.clearFallingLeaves();
-  env.updateAtmosphere(seasonInfo, state.hourOfDay, 0.016);
+  env.updateAtmosphere(seasonInfo, state.hourOfDay, 0.016, state.dayOfYear);
   env.updatePMREM(renderer, seasonInfo, state.hourOfDay);
   pot.updatePotState(state.soilMoisture, seasonInfo);
   tree.rebuildGeometry(state, seasonInfo);
@@ -255,16 +255,10 @@ function updatePointerNDC(e: PointerEvent) {
 
 function raycastProps(): 'wire' | 'trim' | null {
   raycaster.setFromCamera(pointerNDC, camera);
-  const hits = raycaster.intersectObjects(tools.group.children, true);
-  for (const h of hits) {
-    let cur: THREE.Object3D | null = h.object;
-    while (cur) {
-      const pt = cur.userData?.propTool as 'wire' | 'trim' | undefined;
-      if (pt) return pt;
-      cur = cur.parent;
-    }
-  }
-  return null;
+  // ONLY raycast the stationary tabletop hit pads (never the flying 3D shears mesh!) to prevent cursor oscillation
+  const hits = raycaster.intersectObjects(tools.propHitGroup.children, false);
+  if (hits.length === 0) return null;
+  return (hits[0].object.userData?.propTool as 'wire' | 'trim') ?? null;
 }
 
 function raycastBranches(): { nodeId: number; point: THREE.Vector3; cutT: number } | null {
@@ -478,7 +472,7 @@ updateClockUI();
     if (target !== 'autumn') env.clearFallingLeaves();
     state.hourOfDay = target === 'autumn' ? 17.2 : target === 'winter' ? 11.0 : 10.6;
     seasonInfo = getSeasonInfo(state.totalSimDays, state.dayOfYear);
-    env.updateAtmosphere(seasonInfo, state.hourOfDay, 0.016);
+    env.updateAtmosphere(seasonInfo, state.hourOfDay, 0.016, state.dayOfYear);
     env.updatePMREM(renderer, seasonInfo, state.hourOfDay);
     pot.updatePotState(state.soilMoisture, seasonInfo);
     tree.rebuildGeometry(state, seasonInfo);
@@ -541,7 +535,7 @@ function animate(now: number) {
     }
   }
 
-  env.updateAtmosphere(seasonInfo, state.hourOfDay, dt);
+  env.updateAtmosphere(seasonInfo, state.hourOfDay, dt, state.dayOfYear);
   pot.updatePotState(state.soilMoisture, seasonInfo);
   pot.updateEffects(dt);
   tree.updateFoliageAndAnimation(
