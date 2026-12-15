@@ -1249,8 +1249,9 @@ export function createBonsaiTreeSystem(
       const kids = (childrenMap.get(node.id) ?? []).filter((k) => !k.isRoot);
       const isTerminal = kids.length === 0;
 
-      // Bear leaves on order >= 2 twigs AND on young terminal order-1 shoots / sapling apex!
-      if (node.order === 0 && !isTerminal) continue;
+      // Never sprout leaves directly out of trunk segments (order 0) or freshly pruned bare stubs!
+      if (node.order === 0) continue;
+      if (node.pruned && isTerminal) continue;
       if (node.order === 1 && !isTerminal && node.radius > 0.0042) continue;
 
       // Dense, layered horizontal Japanese Maple foliage pads on twigs; delicate crisp pairs on young sapling shoots!
