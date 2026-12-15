@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Bonsai — Living Japanese Maple &amp; Copper Wiring Simulator</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;1,500&family=Inter:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body>
+    <div id="canvas-root"></div>
+
+    <!-- Top-Left Minimalist Craft Status Header -->
+    <header class="hud-card hud-top-left" aria-label="Bonsai status">
+      <div class="title-row">
+        <span class="title-main">Bonsai</span>
+        <span class="species-tag">Acer palmatum</span>
+      </div>
+      <div class="meta-row">
+        <span id="season-pill" class="season-pill season-spring">Late Spring</span>
+        <span id="date-label" class="meta-text">May 18 · 10:12</span>
+        <span class="meta-sep">·</span>
+        <span id="age-label" class="meta-text">Year 5</span>
+      </div>
+      <div class="vital-row">
+        <div class="vital-item" title="Soil Moisture (water with the Watering tool)">
+          <span class="vital-label">Soil</span>
+          <div class="vital-bar"><div id="moisture-bar" class="vital-fill"></div></div>
+          <span id="moisture-val" class="vital-val">72%</span>
+        </div>
+        <div class="vital-item" title="Wired branches & daily autosave">
+          <span class="vital-label">Wire</span>
+          <span id="wire-count-val" class="vital-val">2</span>
+          <span class="meta-sep">·</span>
+          <span id="save-indicator" class="save-dot" title="Saved to local storage">Saved</span>
+        </div>
+      </div>
+    </header>
+
+    <!-- Top-Right Camera & Utility Controls -->
+    <aside class="hud-card hud-top-right" aria-label="View and settings">
+      <div class="btn-group">
+        <button class="icon-btn" data-cam="front" title="Front View">Front</button>
+        <button class="icon-btn" data-cam="closeup" title="Close-up Detail View">Macro</button>
+        <button class="icon-btn" data-cam="side" title="Side Profile">Side</button>
+        <button class="icon-btn" data-cam="top" title="Top Canopy View">Top</button>
+      </div>
+      <div class="v-div"></div>
+      <button id="btn-undo" class="icon-btn" title="Undo last edit (Ctrl+Z)">Undo</button>
+      <button id="btn-sound" class="icon-btn active" title="Toggle Craft Audio">Sound</button>
+      <button id="btn-menu" class="icon-btn" title="Save / Export / Reset">Menu</button>
+    </aside>
+
+    <!-- Branch Inspector Floating Card (shown when inspecting or hovering a branch) -->
+    <div id="branch-inspector" class="hud-card branch-inspector hidden">
+      <div class="inspector-title">
+        <span id="insp-name">Primary Limb</span>
+        <span id="insp-diam" class="inspector-sub">12.4 mm</span>
+      </div>
+      <div id="insp-wire-info" class="inspector-row"></div>
+      <div id="insp-set-wrap" class="inspector-set hidden">
+        <div class="inspector-set-head">
+          <span>Wood Set</span>
+          <span id="insp-set-pct">34%</span>
+        </div>
+        <div class="vital-bar"><div id="insp-set-bar" class="vital-fill copper-fill"></div></div>
+      </div>
+      <div id="insp-warn" class="inspector-warn hidden"></div>
+    </div>
+
+    <!-- Bottom-Center Floating Craft Tool Dock -->
+    <nav class="hud-card hud-bottom-center" aria-label="Bonsai tools">
+      <div class="tool-row">
+        <button class="tool-btn active" data-tool="inspect" title="Orbit camera & inspect branches (1)">
+          <span class="tool-key">1</span>
+          <span class="tool-name">Inspect</span>
+        </button>
+        <button class="tool-btn" data-tool="wire" title="Wrap annealed copper training wire around a branch (2)">
+          <span class="tool-key">2</span>
+          <span class="tool-name">Copper Wire</span>
+        </button>
+        <button class="tool-btn" data-tool="bend" title="Click & drag any wired branch to sculpt its curve (3)">
+          <span class="tool-key">3</span>
+          <span class="tool-name">Bend</span>
+        </button>
+        <button class="tool-btn" data-tool="unwire" title="Snip & remove copper wire from a branch (4)">
+          <span class="tool-key">4</span>
+          <span class="tool-name">Unwire</span>
+        </button>
+        <button class="tool-btn" data-tool="trim" title="Prune branches with forged Japanese Hasami shears (5)">
+          <span class="tool-key">5</span>
+          <span class="tool-name">Trim Shears</span>
+        </button>
+        <button class="tool-btn" data-tool="water" title="Water the Akadama soil & cushion moss (6)">
+          <span class="tool-key">6</span>
+          <span class="tool-name">Water</span>
+        </button>
+      </div>
+
+      <!-- Contextual Sub-bar (Wire Gauge Selector or Hint) -->
+      <div id="tool-subbar" class="tool-subbar">
+        <span id="tool-hint">Drag to orbit · Scroll to zoom · Click any branch to inspect</span>
+        <div id="gauge-picker" class="gauge-picker hidden">
+          <span class="gauge-label">Copper Gauge:</span>
+          <button class="gauge-btn" data-gauge="1">1.0 mm Fine</button>
+          <button class="gauge-btn active" data-gauge="1.8">1.8 mm Med</button>
+          <button class="gauge-btn" data-gauge="2.8">2.8 mm Heavy</button>
+        </div>
+      </div>
+    </nav>
+
+    <!-- Bottom-Right Time & Season Controls -->
+    <section class="hud-card hud-bottom-right" aria-label="Time and seasons">
+      <div class="time-row">
+        <button class="speed-btn" data-speed="0" title="Pause time">❚❚</button>
+        <button class="speed-btn active" data-speed="1" title="Real time (1 second = 1 second)">1×</button>
+        <button class="speed-btn" data-speed="3600" title="1 hour per second">1h/s</button>
+        <button class="speed-btn" data-speed="86400" title="1 day per second">1d/s</button>
+        <button class="speed-btn" data-speed="604800" title="1 week per second">1w/s</button>
+        <button class="speed-btn" data-speed="2592000" title="1 month per second">1m/s</button>
+      </div>
+      <div class="season-row">
+        <button class="season-jump" data-season="spring">Spring</button>
+        <button class="season-jump" data-season="summer">Summer</button>
+        <button class="season-jump" data-season="autumn">Autumn</button>
+        <button class="season-jump" data-season="winter">Winter</button>
+      </div>
+    </section>
+
+    <!-- Subtle Settings / Persistence Modal -->
+    <div id="menu-modal" class="modal-backdrop hidden">
+      <div class="hud-card modal-box">
+        <div class="modal-head">
+          <h3>Bonsai Journal &amp; Storage</h3>
+          <button id="btn-close-menu" class="icon-btn">✕</button>
+        </div>
+        <p class="modal-desc">
+          Your bonsai's complete branch structure, copper coils, wood-set progress, and age are continuously saved to your browser's local storage. Return each day to watch it grow in real time.
+        </p>
+        <div class="modal-stats">
+          <div><span class="stat-k">Total Segments</span><strong id="stat-nodes">0</strong></div>
+          <div><span class="stat-k">Prunings Made</span><strong id="stat-prunes">0</strong></div>
+          <div><span class="stat-k">Tree Age</span><strong id="stat-age">Year 5</strong></div>
+        </div>
+        <div class="modal-actions">
+          <button id="btn-export" class="action-btn">Export JSON Backup</button>
+          <label class="action-btn file-label">
+            Import JSON
+            <input id="input-import" type="file" accept=".json,application/json" hidden />
+          </label>
+          <button id="btn-reset" class="action-btn danger">Start Fresh Bonsai</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Subtle Floating Toast Notification -->
+    <div id="toast" class="toast hidden"></div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

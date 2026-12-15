@@ -1,0 +1,1565 @@
+import * as THREE from 'three';
+import {
+  BonsaiSaveState,
+  QuatTuple,
+  SeasonInfo,
+  TreeNodeData,
+  seededRandom,
+  smoothstep,
+} from './types';
+import { createMapleBarkTextures, createMapleLeafTextures } from './textures';
+
+export interface NodeWorldTransform {
+  id: number;
+  startPos: THREE.Vector3;
+  endPos: THREE.Vector3;
+  midPos: THREE.Vector3;
+  worldQuat: THREE.Quaternion;
+  parentWorldQuat: THREE.Quaternion;
+  baseRadius: number;
+  tipRadius: number;
+  /** Smooth 3D centerline points from startPos to endPos */
+  curvePoints: THREE.Vector3[];
+}
+
+export interface FallingClipping {
+  mesh: THREE.Group;
+  vel: THREE.Vector3;
+  angVel: THREE.Vector3;
+  life: number;
+  maxLife: number;
+  settled: boolean;
+}
+
+export interface BonsaiTreeSystem {
+  group: THREE.Group;
+  hitGroup: THREE.Group;
+  transforms: Map<number, NodeWorldTransform>;
+  getNodeById: (id: number) => TreeNodeData | undefined;
+  getDescendantIds: (id: number) => number[];
+  rebuildGeometry: (state: BonsaiSaveState, seasonInfo: SeasonInfo) => void;
+  updateFoliageAndAnimation: (
+    state: BonsaiSaveState,
+    seasonInfo: SeasonInfo,
+    dt: number,
+    onLeafFall?: (worldPos: THREE.Vector3, color: THREE.Color) => void,
+  ) => void;
+  simulateGrowth: (state: BonsaiSaveState, deltaDays: number, seasonInfo: SeasonInfo) => boolean;
+  pruneNode: (state: BonsaiSaveState, nodeId: number, cutT?: number) => boolean;
+  setHighlight: (nodeId: number | null, mode: 'inspect' | 'wire' | 'unwire' | 'bend' | 'trim' | null) => void;
+}
+
+function toQuat(q: QuatTuple): THREE.Quaternion {
+  return new THREE.Quaternion(q.x, q.y, q.z, q.w);
+}
+
+function fromQuat(q: THREE.Quaternion): QuatTuple {
+  return { x: q.x, y: q.y, z: q.z, w: q.w };
+}
+
+function eulerToQuatTuple(x: number, y: number, z: number): QuatTuple {
+  const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(x, y, z, 'YXZ'));
+  return fromQuat(q);
+}
+
+const IDENTITY_QUAT: QuatTuple = { x: 0, y: 0, z: 0, w: 1 };
+
+/**
+ * Creates a classic ~4-year-old sculptural Moyogi (informal upright) Japanese Maple (Acer palmatum)
+ * bonsai with exposed nebari surface roots, graceful S-curve trunk, asymmetric primary limbs,
+ * ramified secondary/tertiary twigs, and one initial annealed copper training wire coil on the lower limb!
+ */
+export function createInitialBonsaiState(seed = 1088): BonsaiSaveState {
+  const nodes: TreeNodeData[] = [];
+  let nextId = 1;
+
+  function addNode(params: {
+    parentId: number | null;
+    attachT?: number;
+    euler: [number, number, number];
+    bendEuler?: [number, number, number];
+    length: number;
+    radius: number;
+    order: number;
+    ageDays?: number;
+    wired?: boolean;
+    woodSet?: number;
+    isRoot?: boolean;
+  }): number {
+    const id = nextId++;
+    const bendQuat = params.bendEuler
+      ? eulerToQuatTuple(params.bendEuler[0], params.bendEuler[1], params.bendEuler[2])
+      : { ...IDENTITY_QUAT };
+    nodes.push({
+      id,
+      parentId: params.parentId,
+      attachT: params.attachT ?? 1.0,
+      baseQuat: eulerToQuatTuple(params.euler[0], params.euler[1], params.euler[2]),
+      wireBendQuat: bendQuat,
+      woodSet: params.woodSet ?? 0.28,
+      length: params.length,
+      targetLength: params.length * 1.06,
+      radius: params.radius,
+      order: params.order,
+      ageDays: params.ageDays ?? Math.max(90, 1460 - params.order * 310),
+      vigor: 0.78,
+      pruned: false,
+      cutAgeDays: 999,
+      budPotential: 0.45,
+      wire: params.wired
+        ? {
+            id: `wire_${id}`,
+            gaugeMm: params.radius > 0.008 ? 2.8 : params.radius > 0.0045 ? 1.8 : 1.0,
+            wrapRadius: params.radius,
+            wrappedAtDay: 1420,
+            pitchFactor: 1.0,
+            handedness: 1,
+          }
+        : null,
+      wireBite: 0,
+      seed: seed + id * 137,
+      isRoot: params.isRoot,
+    });
+    return id;
+  }
+
+  // --- Sculptural S-Curve Moyogi Trunk (5 segments) ---
+  const t1 = addNode({
+    parentId: null,
+    euler: [0.06, 0.0, -0.26],
+    length: 0.068,
+    radius: 0.0175,
+    order: 0,
+    ageDays: 1460,
+  });
+  const t2 = addNode({
+    parentId: t1,
+    euler: [-0.08, 0.14, 0.48],
+    length: 0.066,
+    radius: 0.0132,
+    order: 0,
+    ageDays: 1380,
+  });
+  const t3 = addNode({
+    parentId: t2,
+    euler: [0.09, -0.18, -0.44],
+    length: 0.058,
+    radius: 0.0098,
+    order: 0,
+    ageDays: 1240,
+  });
+  const t4 = addNode({
+    parentId: t3,
+    euler: [-0.06, 0.15, 0.30],
+    length: 0.048,
+    radius: 0.0068,
+    order: 0,
+    ageDays: 1080,
+  });
+  const t5 = addNode({
+    parentId: t4,
+    euler: [0.08, -0.1, -0.18],
+    length: 0.036,
+    radius: 0.0042,
+    order: 0,
+    ageDays: 860,
+  });
+
+  // --- Exposed Nebari Surface Roots gripping the mossy mound ---
+  const rootConfigs: Array<[number, number, number, number, number]> = [
+    [1.36, 0.25, 0.0, 0.048, 0.0085],
+    [1.38, 1.55, 0.0, 0.044, 0.0078],
+    [1.42, 2.75, 0.0, 0.052, 0.0082],
+    [1.35, 3.95, 0.0, 0.046, 0.0074],
+    [1.40, 5.15, 0.0, 0.042, 0.0072],
+  ];
+  for (const [rx, ry, rz, len, rad] of rootConfigs) {
+    addNode({
+      parentId: t1,
+      attachT: 0.06,
+      euler: [rx, ry, rz],
+      length: len,
+      radius: rad,
+      order: 1,
+      ageDays: 1460,
+      isRoot: true,
+    });
+  }
+
+  // Helper to build organic forked twig pad at the end of a primary branch
+  function buildFoliagePad(
+    parentId: number,
+    baseRad: number,
+    yawOffset: number,
+    spreadScale = 1.0,
+  ) {
+    const s1 = addNode({
+      parentId,
+      attachT: 0.62,
+      euler: [0.34, yawOffset + 0.58, -0.25],
+      length: 0.044 * spreadScale,
+      radius: baseRad * 0.68,
+      order: 2,
+    });
+    const s2 = addNode({
+      parentId,
+      attachT: 1.0,
+      euler: [0.22, yawOffset - 0.36, 0.18],
+      length: 0.048 * spreadScale,
+      radius: baseRad * 0.66,
+      order: 2,
+    });
+
+    // Tertiary ramification twigs
+    addNode({
+      parentId: s1,
+      attachT: 0.72,
+      euler: [0.26, 0.52, -0.18],
+      length: 0.034 * spreadScale,
+      radius: baseRad * 0.44,
+      order: 3,
+    });
+    addNode({
+      parentId: s1,
+      attachT: 1.0,
+      euler: [0.18, -0.44, 0.16],
+      length: 0.036 * spreadScale,
+      radius: baseRad * 0.42,
+      order: 3,
+    });
+    addNode({
+      parentId: s2,
+      attachT: 0.68,
+      euler: [0.24, 0.48, -0.20],
+      length: 0.035 * spreadScale,
+      radius: baseRad * 0.44,
+      order: 3,
+    });
+    addNode({
+      parentId: s2,
+      attachT: 1.0,
+      euler: [0.14, -0.38, 0.14],
+      length: 0.034 * spreadScale,
+      radius: baseRad * 0.40,
+      order: 3,
+    });
+  }
+
+  // --- Primary Branch 1 (Ichi-no-eda: low dramatic sweeping right limb — PRE-WIRED with gleaming annealed copper!) ---
+  const b1a = addNode({
+    parentId: t2,
+    attachT: 0.55,
+    euler: [0.28, -0.28, -1.06],
+    bendEuler: [0.06, 0.08, -0.16],
+    length: 0.066,
+    radius: 0.0066,
+    order: 1,
+    wired: true,
+    woodSet: 0.34,
+  });
+  const b1b = addNode({
+    parentId: b1a,
+    attachT: 1.0,
+    euler: [-0.14, 0.22, 0.22],
+    bendEuler: [0.04, 0.06, -0.12],
+    length: 0.054,
+    radius: 0.0046,
+    order: 1,
+    wired: true,
+    woodSet: 0.34,
+  });
+  buildFoliagePad(b1b, 0.0042, 0.1, 1.08);
+  // Subtle inner back-branch on limb 1
+  const b1Side = addNode({
+    parentId: b1a,
+    attachT: 0.58,
+    euler: [-0.46, -0.78, 0.35],
+    length: 0.046,
+    radius: 0.0038,
+    order: 2,
+  });
+  addNode({
+    parentId: b1Side,
+    attachT: 1.0,
+    euler: [0.15, 0.42, -0.16],
+    length: 0.032,
+    radius: 0.0024,
+    order: 3,
+  });
+
+  // --- Primary Branch 2 (Ni-no-eda: graceful sweeping left limb) ---
+  const b2a = addNode({
+    parentId: t3,
+    attachT: 0.45,
+    euler: [0.24, 0.24, 1.12],
+    length: 0.062,
+    radius: 0.0060,
+    order: 1,
+  });
+  const b2b = addNode({
+    parentId: b2a,
+    attachT: 1.0,
+    euler: [-0.12, -0.25, -0.24],
+    length: 0.048,
+    radius: 0.0041,
+    order: 1,
+  });
+  buildFoliagePad(b2b, 0.0038, -0.15, 1.02);
+
+  // --- Primary Branch 3 (Ushiro-eda: depth-giving rear-right limb) ---
+  const b3a = addNode({
+    parentId: t3,
+    attachT: 0.88,
+    euler: [-0.88, -0.35, -0.58],
+    length: 0.056,
+    radius: 0.0052,
+    order: 1,
+  });
+  const b3b = addNode({
+    parentId: b3a,
+    attachT: 1.0,
+    euler: [0.25, 0.28, 0.18],
+    length: 0.042,
+    radius: 0.0035,
+    order: 1,
+  });
+  buildFoliagePad(b3b, 0.0034, 0.0, 0.92);
+
+  // --- Primary Branch 4 (Upper-right counter-balance limb) ---
+  const b4a = addNode({
+    parentId: t4,
+    attachT: 0.56,
+    euler: [0.35, 0.30, -0.96],
+    length: 0.050,
+    radius: 0.0044,
+    order: 1,
+  });
+  buildFoliagePad(b4a, 0.0036, 0.12, 0.86);
+
+  // --- Primary Branch 5 (Upper-left crown shoulder) ---
+  const b5a = addNode({
+    parentId: t4,
+    attachT: 0.92,
+    euler: [-0.26, -0.28, 0.84],
+    length: 0.044,
+    radius: 0.0038,
+    order: 1,
+  });
+  buildFoliagePad(b5a, 0.0031, -0.12, 0.80);
+
+  // --- Apex Crown Pad (T5) ---
+  const ap1 = addNode({
+    parentId: t5,
+    attachT: 0.65,
+    euler: [0.42, 0.55, -0.52],
+    length: 0.036,
+    radius: 0.0029,
+    order: 2,
+  });
+  const ap2 = addNode({
+    parentId: t5,
+    attachT: 0.82,
+    euler: [-0.36, -0.42, 0.48],
+    length: 0.034,
+    radius: 0.0028,
+    order: 2,
+  });
+  const ap3 = addNode({
+    parentId: t5,
+    attachT: 1.0,
+    euler: [0.16, 0.12, -0.12],
+    length: 0.032,
+    radius: 0.0025,
+    order: 2,
+  });
+  addNode({ parentId: ap1, attachT: 1.0, euler: [0.22, -0.4, 0.2], length: 0.026, radius: 0.0019, order: 3 });
+  addNode({ parentId: ap2, attachT: 1.0, euler: [0.22, 0.4, -0.2], length: 0.025, radius: 0.0019, order: 3 });
+  addNode({ parentId: ap3, attachT: 1.0, euler: [0.20, 0.65, -0.25], length: 0.024, radius: 0.0018, order: 3 });
+  addNode({ parentId: ap3, attachT: 0.72, euler: [-0.22, -0.65, 0.25], length: 0.024, radius: 0.0018, order: 3 });
+
+  return {
+    version: 1,
+    seed,
+    totalSimDays: 1460, // Year 5 starting age!
+    dayOfYear: 118, // Lush Late Spring / Early Summer morning on first visit!
+    hourOfDay: 10.2,
+    lastRealTimestamp: Date.now(),
+    timeSpeed: 1, // Starts at 1x Realtime!
+    soilMoisture: 0.72,
+    pruneCount: 0,
+    nextNodeId: nextId,
+    nodes,
+  };
+}
+
+/**
+ * Builds a gentle cupped, crossed-frond botanical geometry for Japanese Maple leaf clusters
+ * so leaves have realistic 3D volume from EVERY camera orbit angle (including top-down!).
+ */
+function createCuppedLeafClusterGeometry(): THREE.BufferGeometry {
+  // Two gently arched, cupped botanical planes arranged like a natural forked maple spray
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+
+  const cards = [
+    { rotY: 0.0, tiltX: -0.24, offsetY: 0.0, scale: 1.0 },
+    { rotY: Math.PI * 0.56, tiltX: -0.32, offsetY: 0.005, scale: 0.90 },
+  ];
+
+  const size = 0.044;
+  let vertOffset = 0;
+
+  for (const card of cards) {
+    const segsX = 2;
+    const segsY = 2;
+    const m = new THREE.Matrix4()
+      .makeRotationY(card.rotY)
+      .multiply(new THREE.Matrix4().makeRotationX(card.tiltX));
+
+    for (let iy = 0; iy <= segsY; iy++) {
+      const fy = iy / segsY; // 0 = stem base, 1 = outer leaf tips
+      for (let ix = 0; ix <= segsX; ix++) {
+        const fx = ix / segsX - 0.5; // -0.5 .. 0.5
+        // Natural gentle maple leaf arch & slight downward droop at outer tips
+        const lx = fx * size * card.scale;
+        const ly = fy * size * card.scale;
+        const cup = (fx * fx * 0.35 - Math.pow(fy, 1.8) * 0.22) * size * card.scale;
+
+        const v = new THREE.Vector3(lx, ly + card.offsetY, cup).applyMatrix4(m);
+        const n = new THREE.Vector3(fx * 0.25, 0.35, 1).normalize().applyMatrix4(m).normalize();
+        positions.push(v.x, v.y, v.z);
+        normals.push(n.x, n.y, n.z);
+        uvs.push(ix / segsX, fy);
+      }
+    }
+
+    const row = segsX + 1;
+    for (let iy = 0; iy < segsY; iy++) {
+      for (let ix = 0; ix < segsX; ix++) {
+        const a = vertOffset + iy * row + ix;
+        const b = a + 1;
+        const c = a + row;
+        const d = c + 1;
+        indices.push(a, b, c);
+        indices.push(b, d, c);
+      }
+    }
+    vertOffset += (segsX + 1) * (segsY + 1);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  return geo;
+}
+
+export function createBonsaiTreeSystem(
+  scene: THREE.Scene,
+  soilCenterY: number,
+  tableTopY: number,
+): BonsaiTreeSystem {
+  const group = new THREE.Group();
+  scene.add(group);
+
+  const hitGroup = new THREE.Group();
+  group.add(hitGroup);
+
+  const woodGroup = new THREE.Group();
+  group.add(woodGroup);
+
+  const scarGroup = new THREE.Group();
+  group.add(scarGroup);
+
+  const budGroup = new THREE.Group();
+  group.add(budGroup);
+
+  const clippingGroup = new THREE.Group();
+  group.add(clippingGroup);
+
+  const highlightGroup = new THREE.Group();
+  group.add(highlightGroup);
+
+  // --- Materials ---
+  const barkTex = createMapleBarkTextures();
+  const barkMat = new THREE.MeshStandardMaterial({
+    map: barkTex.map,
+    normalMap: barkTex.normalMap,
+    normalScale: new THREE.Vector2(1.25, 1.25),
+    roughnessMap: barkTex.roughnessMap,
+    roughness: 0.92,
+    metalness: 0.02,
+  });
+
+  const sapwoodMat = new THREE.MeshStandardMaterial({
+    color: '#d8c39e',
+    roughness: 0.84,
+    metalness: 0.0,
+  });
+
+  const budMat = new THREE.MeshStandardMaterial({
+    color: '#5c2620',
+    roughness: 0.62,
+    metalness: 0.02,
+  });
+
+  // --- Hyper-Realistic Dual-Texture Seasonal Foliage Material (Nano Banana 3 real RGBA sprites!) ---
+  const leafTex = createMapleLeafTextures();
+  const maxLeafInstances = 1600;
+  const leafGeo = createCuppedLeafClusterGeometry();
+
+  // Per-instance seasonal attributes: aAutumnMix [0..1] (green -> autumn crimson photo), aPhase (wind), aSpringTint [0..1]
+  const autumnArr = new Float32Array(maxLeafInstances);
+  const phaseArr = new Float32Array(maxLeafInstances);
+  const springArr = new Float32Array(maxLeafInstances);
+  const autumnAttr = new THREE.InstancedBufferAttribute(autumnArr, 1);
+  const phaseAttr = new THREE.InstancedBufferAttribute(phaseArr, 1);
+  const springAttr = new THREE.InstancedBufferAttribute(springArr, 1);
+  leafGeo.setAttribute('aAutumnMix', autumnAttr);
+  leafGeo.setAttribute('aPhase', phaseAttr);
+  leafGeo.setAttribute('aSpringTint', springAttr);
+
+  const leafUniforms = {
+    uTime: { value: 0 },
+    uWindStrength: { value: 0.0045 },
+    uAutumnMap: { value: leafTex.autumnMap },
+  };
+
+  const leafMat = new THREE.MeshStandardMaterial({
+    map: leafTex.greenMap,
+    normalMap: leafTex.normalMap,
+    normalScale: new THREE.Vector2(0.65, 0.65),
+    alphaTest: 0.36,
+    side: THREE.DoubleSide,
+    roughness: 0.58,
+    metalness: 0.02,
+  });
+
+  leafMat.onBeforeCompile = (shader) => {
+    shader.uniforms.uTime = leafUniforms.uTime;
+    shader.uniforms.uWindStrength = leafUniforms.uWindStrength;
+    shader.uniforms.uAutumnMap = leafUniforms.uAutumnMap;
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        attribute float aAutumnMix;
+        attribute float aPhase;
+        attribute float aSpringTint;
+        uniform float uTime;
+        uniform float uWindStrength;
+        varying float vAutumnMix;
+        varying float vSpringTint;`,
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        vAutumnMix = aAutumnMix;
+        vSpringTint = aSpringTint;
+        // Organic wind flutter stronger at outer leaf tips (uv.y)
+        float flutter = uv.y * uWindStrength;
+        float w1 = sin(uTime * 1.9 + aPhase) * flutter;
+        float w2 = cos(uTime * 2.7 + aPhase * 1.37) * flutter * 0.65;
+        transformed.x += w1;
+        transformed.z += w2;
+        transformed.y += sin(uTime * 1.4 + aPhase * 0.8) * flutter * 0.35;`,
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform sampler2D uAutumnMap;
+        varying float vAutumnMix;
+        varying float vSpringTint;`,
+      )
+      .replace(
+        '#include <map_fragment>',
+        `#ifdef USE_MAP
+          vec4 greenTexel = texture2D( map, vMapUv );
+          vec4 autumnTexel = texture2D( uAutumnMap, vMapUv );
+          // Smooth photographic crossfade from lush green maple to fiery autumn momiji!
+          vec4 blendedLeaf = mix( greenTexel, autumnTexel, smoothstep(0.05, 0.95, vAutumnMix) );
+          // Fresh luminous spring lime-chartreuse & coral tip blush during spring bud-break!
+          vec3 springFresh = blendedLeaf.rgb * vec3(1.16, 1.18, 0.82) + vec3(0.05, 0.02, 0.0) * vMapUv.y;
+          blendedLeaf.rgb = mix( blendedLeaf.rgb, springFresh, vSpringTint );
+          // Keep crisp alpha from green/autumn photograph
+          blendedLeaf.a = max(greenTexel.a, autumnTexel.a * step(0.5, vAutumnMix));
+          if (vAutumnMix < 0.5) blendedLeaf.a = greenTexel.a;
+          else blendedLeaf.a = autumnTexel.a;
+          diffuseColor *= blendedLeaf;
+        #endif`,
+      );
+  };
+
+  const leafMesh = new THREE.InstancedMesh(leafGeo, leafMat, maxLeafInstances);
+  leafMesh.castShadow = true;
+  leafMesh.receiveShadow = true;
+  leafMesh.frustumCulled = false;
+  group.add(leafMesh);
+
+  // Leaf anchor descriptors rebuilt whenever tree topology changes
+  interface LeafSlot {
+    nodeId: number;
+    t: number;
+    localOffset: THREE.Vector3;
+    baseEuler: THREE.Euler;
+    baseScale: number;
+    sunExposure: number; // higher at outer top crown -> turns crimson earlier in autumn!
+    seed: number;
+    droppedInAutumn: boolean;
+    colorJitter: THREE.Color;
+  }
+  let leafSlots: LeafSlot[] = [];
+
+  // Shared state caches
+  const transforms = new Map<number, NodeWorldTransform>();
+  let nodeMap = new Map<number, TreeNodeData>();
+  const childrenMap = new Map<number, TreeNodeData[]>();
+  const hitMeshes = new Map<number, THREE.Mesh>();
+  const clippings: FallingClipping[] = [];
+
+  const hitMat = new THREE.MeshBasicMaterial({ visible: false });
+  const highlightMat = new THREE.MeshBasicMaterial({
+    color: '#e68c4c',
+    transparent: true,
+    opacity: 0.32,
+    depthTest: true,
+    depthWrite: false,
+  });
+  let highlightMesh: THREE.Mesh | null = null;
+  let lastLeafFallCheck = 0;
+
+  function getNodeById(id: number): TreeNodeData | undefined {
+    return nodeMap.get(id);
+  }
+
+  function getDescendantIds(rootId: number): number[] {
+    const out: number[] = [];
+    const stack = [rootId];
+    while (stack.length > 0) {
+      const cur = stack.pop()!;
+      out.push(cur);
+      const kids = childrenMap.get(cur);
+      if (kids) {
+        for (const k of kids) stack.push(k.id);
+      }
+    }
+    return out;
+  }
+
+  /** Computes exact world transforms & smooth Hermite curve points for all tree nodes */
+  function computeTransforms(state: BonsaiSaveState) {
+    transforms.clear();
+    nodeMap.clear();
+    childrenMap.clear();
+
+    for (const n of state.nodes) {
+      nodeMap.set(n.id, n);
+      if (n.parentId !== null) {
+        let list = childrenMap.get(n.parentId);
+        if (!list) {
+          list = [];
+          childrenMap.set(n.parentId, list);
+        }
+        list.push(n);
+      }
+    }
+
+    // BFS from roots (parentId === null)
+    const roots = state.nodes.filter((n) => n.parentId === null);
+    const queue: TreeNodeData[] = [...roots];
+    const up = new THREE.Vector3(0, 1, 0);
+
+    while (queue.length > 0) {
+      const node = queue.shift()!;
+      let startPos: THREE.Vector3;
+      let parentQuat: THREE.Quaternion;
+
+      if (node.parentId === null) {
+        startPos = new THREE.Vector3(0, soilCenterY - 0.008, 0);
+        parentQuat = new THREE.Quaternion();
+      } else {
+        const pt = transforms.get(node.parentId);
+        if (!pt) continue;
+        // Interpolate attach point smoothly along parent's curve
+        const pts = pt.curvePoints;
+        const fIdx = Math.max(0, Math.min(pts.length - 1, node.attachT * (pts.length - 1)));
+        const i0 = Math.floor(fIdx);
+        const i1 = Math.min(pts.length - 1, i0 + 1);
+        const frac = fIdx - i0;
+        startPos = pts[i0].clone().lerp(pts[i1], frac);
+        parentQuat = pt.worldQuat.clone();
+      }
+
+      // Effective local orientation = baseQuat * wireBendQuat
+      const localQuat = toQuat(node.baseQuat).multiply(toQuat(node.wireBendQuat));
+      const worldQuat = parentQuat.clone().multiply(localQuat).normalize();
+
+      // Build smooth curved 6-point centerline between parent tangent and node direction
+      const dir = up.clone().applyQuaternion(worldQuat).normalize();
+      const parentDir = up.clone().applyQuaternion(parentQuat).normalize();
+      const endPos = startPos.clone().addScaledVector(dir, node.length);
+
+      // Smooth organic curvature control point
+      const bendBlend = node.isRoot ? 0.2 : node.attachT > 0.92 ? 0.48 : 0.22;
+      const startTangent = parentDir.clone().lerp(dir, 1 - bendBlend).normalize();
+      const c1 = startPos.clone().addScaledVector(startTangent, node.length * 0.42);
+      const c2 = endPos.clone().addScaledVector(dir, -node.length * 0.38);
+
+      const curve = new THREE.CubicBezierCurve3(startPos, c1, c2, endPos);
+      const curvePoints = curve.getPoints(6);
+
+      // Compute tip radius tapering smoothly toward children or fine tip
+      const kids = (childrenMap.get(node.id) ?? []).filter((k) => !k.isRoot);
+      let tipRadius = node.radius * (node.isRoot ? 0.28 : 0.72);
+      if (kids.length > 0 && !node.isRoot) {
+        const maxChildRad = Math.max(...kids.map((k) => k.radius));
+        tipRadius = Math.max(node.radius * 0.62, Math.min(node.radius * 0.94, maxChildRad * 1.05));
+      } else if (node.order >= 3) {
+        tipRadius = Math.max(0.0007, node.radius * 0.56);
+      }
+
+      transforms.set(node.id, {
+        id: node.id,
+        startPos,
+        endPos,
+        midPos: curvePoints[3].clone(),
+        worldQuat,
+        parentWorldQuat: parentQuat,
+        baseRadius: node.radius,
+        tipRadius,
+        curvePoints,
+      });
+
+      const allKids = childrenMap.get(node.id);
+      if (allKids) {
+        for (const k of allKids) queue.push(k);
+      }
+    }
+  }
+
+  /**
+   * Builds a 100% seamless continuous organic spline tube along an entire branch chain
+   * (e.g. entire S-curve trunk or primary limb), eliminating all segment joints/steps!
+   * Uses parallel-transport (Bishop) frames for zero twist and smooth continuous bark UVs.
+   */
+  function buildChainGeometry(
+    chain: TreeNodeData[],
+    radialSegs: number,
+  ): THREE.BufferGeometry {
+    const isMainTrunk = chain[0].parentId === null;
+    const isRoot = Boolean(chain[0].isRoot);
+
+    // Collect continuous centerline waypoints and matching radii across the whole chain
+    const knots: THREE.Vector3[] = [];
+    const knotRadii: number[] = [];
+
+    const firstTf = transforms.get(chain[0].id)!;
+    knots.push(firstTf.startPos.clone());
+    knotRadii.push(firstTf.baseRadius);
+
+    for (let ci = 0; ci < chain.length; ci++) {
+      const node = chain[ci];
+      const tf = transforms.get(node.id)!;
+      if (isRoot) {
+        // Sinuous downward arch so exposed nebari roots visibly hug and dive into the mossy mound!
+        const pMid = tf.startPos.clone().lerp(tf.endPos, 0.48);
+        pMid.y += 0.0055;
+        const pEnd = tf.endPos.clone();
+        pEnd.y = Math.min(pEnd.y, soilCenterY - 0.014);
+        knots.push(pMid, pEnd);
+        knotRadii.push(tf.baseRadius * 0.68, tf.baseRadius * 0.22);
+      } else {
+        knots.push(tf.endPos.clone());
+        // Smooth continuous radius across chain joints!
+        const nextNode = chain[ci + 1];
+        const nextR = nextNode ? transforms.get(nextNode.id)!.baseRadius : tf.tipRadius;
+        knotRadii.push(nextNode ? (tf.tipRadius + nextR) * 0.5 : tf.tipRadius);
+      }
+    }
+
+    const curve = new THREE.CatmullRomCurve3(knots, false, 'centripetal', 0.5);
+    const totalLen = Math.max(0.01, curve.getLength());
+    const samplesPerSeg = isMainTrunk ? 10 : isRoot ? 8 : 7;
+    const totalSteps = Math.max(8, chain.length * samplesPerSeg);
+
+    // Write smooth chain sub-curve points back onto each node's transform so copper wire hugs bark 100%!
+    if (!isRoot) {
+      for (let ci = 0; ci < chain.length; ci++) {
+        const tf = transforms.get(chain[ci].id)!;
+        const u0 = ci / chain.length;
+        const u1 = (ci + 1) / chain.length;
+        const subPts: THREE.Vector3[] = [];
+        for (let k = 0; k <= 6; k++) {
+          subPts.push(curve.getPoint(u0 + (u1 - u0) * (k / 6)));
+        }
+        tf.curvePoints = subPts;
+        tf.startPos.copy(subPts[0]);
+        tf.midPos.copy(subPts[3]);
+        tf.endPos.copy(subPts[6]);
+        // Match radii seamlessly at joints
+        const rStart = knotRadii[ci];
+        const rEnd = knotRadii[ci + 1];
+        tf.baseRadius = rStart;
+        tf.tipRadius = rEnd;
+      }
+    }
+
+    // Parallel-transport (Bishop) frames along the spline — completely twist-free!
+    const points: THREE.Vector3[] = [];
+    const tangents: THREE.Vector3[] = [];
+    for (let i = 0; i <= totalSteps; i++) {
+      const u = i / totalSteps;
+      points.push(curve.getPoint(u));
+      tangents.push(curve.getTangent(u).normalize());
+    }
+
+    const t0 = tangents[0];
+    const refAxis = Math.abs(t0.y) < 0.9 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(1, 0, 0);
+    let N = new THREE.Vector3().crossVectors(t0, refAxis).normalize();
+    let B = new THREE.Vector3().crossVectors(t0, N).normalize();
+
+    const positions: number[] = [];
+    const uvs: number[] = [];
+    const indices: number[] = [];
+
+    let accumDist = 0;
+    const seed = chain[0].seed;
+
+    for (let i = 0; i <= totalSteps; i++) {
+      const u = i / totalSteps;
+      if (i > 0) {
+        accumDist += points[i].distanceTo(points[i - 1]);
+        const prevT = tangents[i - 1];
+        const curT = tangents[i];
+        const rotAxis = new THREE.Vector3().crossVectors(prevT, curT);
+        const sinA = rotAxis.length();
+        if (sinA > 1e-6) {
+          const cosA = Math.max(-1, Math.min(1, prevT.dot(curT)));
+          const q = new THREE.Quaternion().setFromAxisAngle(
+            rotAxis.normalize(),
+            Math.atan2(sinA, cosA),
+          );
+          N.applyQuaternion(q).normalize();
+          B.crossVectors(curT, N).normalize();
+        }
+      }
+
+      // Smooth Catmull/linear radius interpolation along knotRadii
+      const fKnot = u * (knotRadii.length - 1);
+      const k0 = Math.min(knotRadii.length - 1, Math.floor(fKnot));
+      const k1 = Math.min(knotRadii.length - 1, k0 + 1);
+      const frac = fKnot - k0;
+      const smoothFrac = frac * frac * (3 - 2 * frac);
+      let r = knotRadii[k0] * (1 - smoothFrac) + knotRadii[k1] * smoothFrac;
+
+      // Graceful sculptural root-flare buttress at the base of the trunk (nebari!)
+      if (isMainTrunk && u < 0.22) {
+        const flare = Math.pow(1 - u / 0.22, 2.2);
+        r *= 1 + flare * 0.62;
+      } else if (!isMainTrunk && !isRoot && u < 0.14) {
+        // Subtle organic branch collar flare into parent limb
+        const collar = Math.pow(1 - u / 0.14, 2.0);
+        r *= 1 + collar * 0.22;
+      }
+
+      const center = points[i];
+      const vCoord = accumDist / Math.max(0.032, knotRadii[0] * 4.8);
+
+      for (let j = 0; j <= radialSegs; j++) {
+        const ju = j / radialSegs;
+        const theta = ju * Math.PI * 2;
+        const cos = Math.cos(theta);
+        const sin = Math.sin(theta);
+
+        let localR = r;
+        if (isMainTrunk && u < 0.28) {
+          const fluteStrength = (1 - u / 0.28) * 0.18;
+          localR *= 1 + Math.sin(theta * 5 + 0.4) * fluteStrength;
+        }
+        // Subtle natural organic bark contour undulation
+        localR *= 1 + Math.sin(theta * 3 + accumDist * 28 + seed) * 0.025;
+
+        positions.push(
+          center.x + (N.x * cos + B.x * sin) * localR,
+          center.y + (N.y * cos + B.y * sin) * localR,
+          center.z + (N.z * cos + B.z * sin) * localR,
+        );
+        uvs.push(ju, vCoord);
+      }
+    }
+
+    const stride = radialSegs + 1;
+    for (let i = 0; i < totalSteps; i++) {
+      for (let j = 0; j < radialSegs; j++) {
+        const a = i * stride + j;
+        const b = a + 1;
+        const c = (i + 1) * stride + j;
+        const d = c + 1;
+        indices.push(a, c, b);
+        indices.push(b, c, d);
+      }
+    }
+
+    // Close branch tip cleanly
+    const capCenterIdx = positions.length / 3;
+    const tipPt = points[totalSteps];
+    positions.push(tipPt.x, tipPt.y, tipPt.z);
+    uvs.push(0.5, totalLen * 10);
+    const lastRingStart = totalSteps * stride;
+    for (let j = 0; j < radialSegs; j++) {
+      indices.push(lastRingStart + j, capCenterIdx, lastRingStart + j + 1);
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    geo.setIndex(indices);
+    geo.computeVertexNormals();
+    return geo;
+  }
+
+  function clearGroup(g: THREE.Group) {
+    while (g.children.length > 0) {
+      const child = g.children[0];
+      g.remove(child);
+      if (child instanceof THREE.Mesh) {
+        child.geometry.dispose();
+        if (child.material !== barkMat && child.material !== hitMat && child.material !== budMat && child.material !== sapwoodMat) {
+          if (Array.isArray(child.material)) child.material.forEach((m) => m.dispose());
+          else child.material.dispose();
+        }
+      }
+    }
+  }
+
+  /** Rebuilds the complete 3D wood skeleton, cut scars, winter buds, hit proxies, and leaf anchor layout */
+  function rebuildGeometry(state: BonsaiSaveState, seasonInfo: SeasonInfo) {
+    computeTransforms(state);
+
+    clearGroup(woodGroup);
+    clearGroup(scarGroup);
+    clearGroup(budGroup);
+    clearGroup(hitGroup);
+    hitMeshes.clear();
+
+    // Merge all continuous smooth bark chains into one draw call for buttery 60fps shadows & rendering!
+    const allPos: number[] = [];
+    const allNorm: number[] = [];
+    const allUv: number[] = [];
+    const allIdx: number[] = [];
+    let vertBase = 0;
+
+    // Partition tree into continuous chains (continuation child with attachT >= 0.92 & largest radius continues chain!)
+    const continuedBy = new Map<number, number>();
+    const isContinuation = new Set<number>();
+    for (const node of state.nodes) {
+      if (node.isRoot) continue;
+      const kids = (childrenMap.get(node.id) ?? []).filter(
+        (k) => !k.isRoot && k.attachT >= 0.92 && k.order === node.order,
+      );
+      if (kids.length > 0) {
+        kids.sort((a, b) => b.radius - a.radius);
+        continuedBy.set(node.id, kids[0].id);
+        isContinuation.add(kids[0].id);
+      }
+    }
+
+    // Build seamless spline meshes for every chain starting node
+    for (const node of state.nodes) {
+      if (isContinuation.has(node.id)) continue;
+      if (!transforms.has(node.id)) continue;
+
+      const chain: TreeNodeData[] = [node];
+      let cur = node;
+      while (continuedBy.has(cur.id)) {
+        const nextId = continuedBy.get(cur.id)!;
+        const nextNode = nodeMap.get(nextId);
+        if (!nextNode || !transforms.has(nextId)) break;
+        chain.push(nextNode);
+        cur = nextNode;
+      }
+
+      const radSegs = node.order === 0 ? 22 : node.isRoot ? 12 : node.order === 1 ? 14 : 9;
+      const chainGeo = buildChainGeometry(chain, radSegs);
+
+      const p = chainGeo.attributes.position;
+      const n = chainGeo.attributes.normal;
+      const uv = chainGeo.attributes.uv;
+      const idx = chainGeo.index!;
+
+      for (let i = 0; i < p.count; i++) {
+        allPos.push(p.getX(i), p.getY(i), p.getZ(i));
+        allNorm.push(n.getX(i), n.getY(i), n.getZ(i));
+        allUv.push(uv.getX(i), uv.getY(i));
+      }
+      for (let i = 0; i < idx.count; i++) {
+        allIdx.push(idx.getX(i) + vertBase);
+      }
+      vertBase += p.count;
+      chainGeo.dispose();
+    }
+
+    // Delicate realistic ovoid Japanese Maple dormant buds (subtle burgundy-brown)
+    const budGeo = new THREE.SphereGeometry(0.0012, 6, 5);
+    budGeo.scale(0.75, 1.55, 0.75);
+    budGeo.translate(0, 0.0014, 0);
+
+    // Build hit proxies, cut scars, and winter buds using updated smooth spline transforms
+    for (const node of state.nodes) {
+      const tf = transforms.get(node.id);
+      if (!tf) continue;
+
+      // Raycast hit cylinder (slightly thicker on fine twigs so clicking shears/wire feels effortless!)
+      if (!node.isRoot) {
+        const hitR = Math.max(0.0075, tf.baseRadius * 1.65);
+        const segVec = tf.endPos.clone().sub(tf.startPos);
+        const segLen = Math.max(0.008, segVec.length());
+        const hGeo = new THREE.CylinderGeometry(hitR * 0.85, hitR, segLen, 7, 1);
+        hGeo.translate(0, segLen / 2, 0);
+        const hitMesh = new THREE.Mesh(hGeo, hitMat);
+        hitMesh.position.copy(tf.startPos);
+        hitMesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), segVec.normalize());
+        hitMesh.userData = { nodeId: node.id };
+        hitGroup.add(hitMesh);
+        hitMeshes.set(node.id, hitMesh);
+      }
+
+      // Pale sapwood pruning cut scar (weathers gradually into gray callus over 65 sim days)
+      if (node.pruned && !node.isRoot) {
+        const heal = Math.min(1, node.cutAgeDays / 65);
+        const scarMat = sapwoodMat.clone();
+        scarMat.color.lerp(new THREE.Color('#6f6458'), heal * 0.85);
+        const scarMesh = new THREE.Mesh(
+          new THREE.CylinderGeometry(tf.tipRadius * 1.02, tf.tipRadius * 1.02, 0.0008, 10),
+          scarMat,
+        );
+        scarMesh.position.copy(tf.endPos);
+        scarMesh.quaternion.copy(tf.worldQuat);
+        scarGroup.add(scarMesh);
+      }
+
+      // Delicate dormant terminal maple buds
+      const nonRootKids = (childrenMap.get(node.id) ?? []).filter((k) => !k.isRoot);
+      if (!node.isRoot && !node.pruned && nonRootKids.length === 0 && node.order >= 2) {
+        const bud = new THREE.Mesh(budGeo, budMat);
+        bud.position.copy(tf.endPos);
+        bud.quaternion.copy(tf.worldQuat);
+        budGroup.add(bud);
+      }
+    }
+
+    const mergedGeo = new THREE.BufferGeometry();
+    mergedGeo.setAttribute('position', new THREE.Float32BufferAttribute(allPos, 3));
+    mergedGeo.setAttribute('normal', new THREE.Float32BufferAttribute(allNorm, 3));
+    mergedGeo.setAttribute('uv', new THREE.Float32BufferAttribute(allUv, 2));
+    mergedGeo.setIndex(allIdx);
+
+    const woodMesh = new THREE.Mesh(mergedGeo, barkMat);
+    woodMesh.castShadow = true;
+    woodMesh.receiveShadow = true;
+    woodGroup.add(woodMesh);
+
+    // --- Rebuild Leaf Anchor Layout across Outer Twigs & Secondary Shoots ---
+    leafSlots = [];
+    let maxY = soilCenterY + 0.1;
+    for (const tf of transforms.values()) {
+      if (tf.endPos.y > maxY) maxY = tf.endPos.y;
+    }
+
+    for (const node of state.nodes) {
+      if (node.isRoot || node.order < 2) continue;
+      const tf = transforms.get(node.id);
+      if (!tf) continue;
+
+      const rand = seededRandom(node.seed + 911);
+      const kids = (childrenMap.get(node.id) ?? []).filter((k) => !k.isRoot);
+      const isTerminal = kids.length === 0;
+
+      // Dense, layered horizontal Japanese Maple foliage pads on twigs!
+      const clusterCount = isTerminal
+        ? node.order >= 3
+          ? 7
+          : 5
+        : node.order === 2
+          ? 3
+          : 4;
+
+      for (let i = 0; i < clusterCount; i++) {
+        if (leafSlots.length >= maxLeafInstances) break;
+        const t = isTerminal ? 0.32 + (i / Math.max(1, clusterCount - 1)) * 0.72 : 0.25 + rand() * 0.7;
+        const angle = rand() * Math.PI * 2;
+        const spreadR = (0.006 + rand() * 0.022) * (isTerminal ? 1.1 : 0.75);
+        const localOffset = new THREE.Vector3(
+          Math.cos(angle) * spreadR,
+          (rand() - 0.32) * 0.012,
+          Math.sin(angle) * spreadR,
+        );
+
+        // Compute sun exposure [0..1] based on height + outer radius (outer crown turns crimson first!)
+        const samplePos = tf.startPos.clone().lerp(tf.endPos, Math.min(1, t)).add(localOffset);
+        const hNorm = Math.max(0, Math.min(1, (samplePos.y - (soilCenterY + 0.08)) / Math.max(0.18, maxY - soilCenterY)));
+        const rNorm = Math.min(1, Math.hypot(samplePos.x, samplePos.z) / 0.17);
+        const sunExposure = Math.min(1, hNorm * 0.62 + rNorm * 0.38 + (rand() - 0.5) * 0.22);
+
+        // Slight organic brightness/hue jitter per cluster so canopy has painterly photographic depth
+        const shade = 0.84 + rand() * 0.28;
+        const colorJitter = new THREE.Color(shade, shade * (0.97 + rand() * 0.06), shade * (0.94 + rand() * 0.08));
+
+        leafSlots.push({
+          nodeId: node.id,
+          t: Math.min(1.04, t),
+          localOffset,
+          baseEuler: new THREE.Euler(
+            (rand() - 0.5) * 0.52,
+            rand() * Math.PI * 2,
+            (rand() - 0.5) * 0.45,
+          ),
+          baseScale: 0.72 + rand() * 0.56,
+          sunExposure,
+          seed: node.seed + i * 31,
+          droppedInAutumn: false,
+          colorJitter,
+        });
+      }
+    }
+
+    updateFoliageMatrices(seasonInfo);
+  }
+
+  const dummy = new THREE.Object3D();
+  const tmpPos = new THREE.Vector3();
+
+  function updateFoliageMatrices(seasonInfo: SeasonInfo) {
+    const isWinter = seasonInfo.season === 'winter';
+    const isSpring = seasonInfo.season === 'spring';
+    const isAutumn = seasonInfo.season === 'autumn';
+
+    // Spring fresh bright tint fades out by end of Spring
+    const springTintBase = isSpring ? Math.max(0, 1 - seasonInfo.seasonProgress * 1.15) * 0.72 : 0;
+
+    for (let i = 0; i < maxLeafInstances; i++) {
+      const slot = leafSlots[i];
+      if (!slot || isWinter) {
+        dummy.scale.set(0, 0, 0);
+        dummy.updateMatrix();
+        leafMesh.setMatrixAt(i, dummy.matrix);
+        continue;
+      }
+
+      const tf = transforms.get(slot.nodeId);
+      if (!tf) {
+        dummy.scale.set(0, 0, 0);
+        dummy.updateMatrix();
+        leafMesh.setMatrixAt(i, dummy.matrix);
+        continue;
+      }
+
+      // Per-leaf staggered autumn color wave (sun-exposed outer leaves turn scarlet first!)
+      const leafAutumnThreshold = 0.14 + (1 - slot.sunExposure) * 0.42;
+      const autumnMix = isAutumn
+        ? smoothstep(leafAutumnThreshold - 0.18, leafAutumnThreshold + 0.34, seasonInfo.autumnFactor)
+        : seasonInfo.autumnFactor * 0.25 * slot.sunExposure;
+
+      // Per-leaf staggered autumn leaf drop (leaves detach progressively in mid-to-late autumn!)
+      const dropThreshold = 0.42 + (1 - slot.sunExposure) * 0.32 + ((slot.seed % 100) / 100) * 0.26;
+      const shouldDrop = isAutumn && seasonInfo.seasonProgress > dropThreshold;
+
+      let scale = slot.baseScale * seasonInfo.foliageScale;
+      if (isSpring) {
+        // Staggered spring bud-break
+        const openDelay = ((slot.seed % 100) / 100) * 0.28;
+        const localOpen = smoothstep(openDelay, openDelay + 0.42, seasonInfo.seasonProgress);
+        scale = slot.baseScale * (0.06 + localOpen * 0.94);
+      } else if (shouldDrop) {
+        scale = 0;
+      }
+
+      tmpPos.copy(tf.startPos).lerp(tf.endPos, Math.min(1, slot.t)).add(slot.localOffset);
+      dummy.position.copy(tmpPos);
+      dummy.rotation.copy(slot.baseEuler);
+      dummy.scale.setScalar(scale);
+      dummy.updateMatrix();
+
+      leafMesh.setMatrixAt(i, dummy.matrix);
+      leafMesh.setColorAt(i, slot.colorJitter);
+
+      autumnArr[i] = autumnMix;
+      phaseArr[i] = (slot.seed % 628) * 0.01;
+      springArr[i] = springTintBase;
+    }
+
+    leafMesh.instanceMatrix.needsUpdate = true;
+    if (leafMesh.instanceColor) leafMesh.instanceColor.needsUpdate = true;
+    autumnAttr.needsUpdate = true;
+    phaseAttr.needsUpdate = true;
+    springAttr.needsUpdate = true;
+  }
+
+  let lastSeasonKey = '';
+
+  function updateFoliageAndAnimation(
+    _state: BonsaiSaveState,
+    seasonInfo: SeasonInfo,
+    dt: number,
+    onLeafFall?: (worldPos: THREE.Vector3, color: THREE.Color) => void,
+  ) {
+    leafUniforms.uTime.value += dt;
+    // Breeze slightly brisker in Autumn
+    leafUniforms.uWindStrength.value = seasonInfo.season === 'autumn' ? 0.0072 : 0.0042;
+
+    // Refresh foliage matrices smoothly when season progress moves
+    const key = `${seasonInfo.season}_${Math.round(seasonInfo.seasonProgress * 120)}`;
+    if (key !== lastSeasonKey) {
+      lastSeasonKey = key;
+      updateFoliageMatrices(seasonInfo);
+    }
+
+    // Periodically spawn fluttering 3D autumn leaves detaching from the maple canopy!
+    if (seasonInfo.season === 'autumn' && seasonInfo.seasonProgress > 0.25 && onLeafFall && leafSlots.length > 0) {
+      lastLeafFallCheck += dt;
+      const interval = seasonInfo.seasonProgress > 0.55 ? 0.35 : 0.95;
+      if (lastLeafFallCheck >= interval) {
+        lastLeafFallCheck = 0;
+        const pick = leafSlots[Math.floor(Math.random() * leafSlots.length)];
+        const tf = transforms.get(pick.nodeId);
+        if (tf) {
+          const p = tf.startPos.clone().lerp(tf.endPos, Math.min(1, pick.t)).add(pick.localOffset);
+          const autumnPalette = ['#c92d1c', '#de4e1e', '#e87c24', '#d4a12a', '#a82218'];
+          const col = new THREE.Color(autumnPalette[Math.floor(Math.random() * autumnPalette.length)]);
+          onLeafFall(p, col);
+        }
+      }
+    }
+
+    // Animate any pruned branch clippings tumbling realistically onto the cedar wood table
+    for (let i = clippings.length - 1; i >= 0; i--) {
+      const c = clippings[i];
+      c.life += dt;
+      if (!c.settled) {
+        c.vel.y -= 2.8 * dt;
+        c.mesh.position.addScaledVector(c.vel, dt);
+        c.mesh.rotation.x += c.angVel.x * dt;
+        c.mesh.rotation.y += c.angVel.y * dt;
+        c.mesh.rotation.z += c.angVel.z * dt;
+        if (c.mesh.position.y <= tableTopY + 0.012) {
+          c.mesh.position.y = tableTopY + 0.012;
+          c.vel.multiplyScalar(0.25);
+          c.angVel.multiplyScalar(0.2);
+          if (Math.abs(c.vel.y) < 0.06) c.settled = true;
+        }
+      }
+      if (c.life > c.maxLife - 2.0) {
+        const s = Math.max(0.001, (c.maxLife - c.life) / 2.0);
+        c.mesh.scale.setScalar(s);
+      }
+      if (c.life >= c.maxLife) {
+        clippingGroup.remove(c.mesh);
+        clippings.splice(i, 1);
+      }
+    }
+  }
+
+  /**
+   * Simulates biological bonsai growth over `deltaDays` simulated days:
+   * - Shoot elongation & organic ramification in Spring/Summer
+   * - Leonardo da Vinci pipe-model trunk & limb thickening over years
+   * - Wood-setting (lignification) of copper-wired bent branches into permanent shape!
+   * - Wire-bite accumulation if copper wire is left on too long while thickening
+   * Returns true if geometry changed and should be rebuilt.
+   */
+  function simulateGrowth(state: BonsaiSaveState, deltaDays: number, seasonInfo: SeasonInfo): boolean {
+    if (deltaDays <= 0) return false;
+
+    let geometryDirty = false;
+    const isGrowingSeason = seasonInfo.season === 'spring' || seasonInfo.season === 'summer';
+    const seasonVigor =
+      seasonInfo.season === 'spring'
+        ? 1.15
+        : seasonInfo.season === 'summer'
+          ? 0.72
+          : seasonInfo.season === 'autumn'
+            ? 0.14
+            : 0.02;
+
+    // Healthy moisture boosts growth; very dry soil slows growth cleanly (never kills your daily companion!)
+    const waterFactor = 0.35 + Math.min(1, state.soilMoisture * 1.25) * 0.65;
+    const effectiveGrowthDays = deltaDays * seasonVigor * waterFactor;
+
+    const maxNodes = 210;
+    const childCounts = new Map<number, number>();
+    for (const n of state.nodes) {
+      if (n.parentId !== null && !n.isRoot) {
+        childCounts.set(n.parentId, (childCounts.get(n.parentId) ?? 0) + 1);
+      }
+    }
+
+    const newNodes: TreeNodeData[] = [];
+
+    for (const node of state.nodes) {
+      node.ageDays += deltaDays;
+      if (node.pruned) {
+        node.cutAgeDays += deltaDays;
+      }
+
+      if (node.isRoot) {
+        // Surface nebari roots slowly thicken proportionally with the trunk
+        if (effectiveGrowthDays > 0) {
+          node.radius = Math.min(0.015, node.radius + effectiveGrowthDays * 0.0000045);
+        }
+        continue;
+      }
+
+      // 1. Copper-wire lignification (wood-setting): wired bends gradually become permanent wood!
+      if (node.wire && effectiveGrowthDays > 0) {
+        const bq = toQuat(node.wireBendQuat);
+        const hasBend = Math.abs(bq.w) < 0.99995;
+        if (hasBend) {
+          const setRate = Math.min(1, effectiveGrowthDays / 85); // ~85 active growing days to fully set!
+          const nextBase = toQuat(node.baseQuat);
+          const partial = new THREE.Quaternion().slerpQuaternions(new THREE.Quaternion(), bq, setRate);
+          nextBase.multiply(partial).normalize();
+          const remaining = partial.clone().invert().multiply(bq).normalize();
+          node.baseQuat = fromQuat(nextBase);
+          node.wireBendQuat = fromQuat(remaining);
+          node.woodSet = Math.min(1, node.woodSet + setRate * (1 - node.woodSet));
+        } else {
+          node.woodSet = Math.min(1, node.woodSet + effectiveGrowthDays / 95);
+        }
+
+        // Track wire-bite if branch thickens significantly past wrapRadius
+        const growthRatio = (node.radius - node.wire.wrapRadius) / Math.max(0.001, node.wire.wrapRadius);
+        if (growthRatio > 0.14) {
+          node.wireBite = Math.min(1, (growthRatio - 0.14) * 2.4);
+        }
+      }
+
+      // 2. Shoot elongation (young shoots extend toward targetLength during spring/summer)
+      if (isGrowingSeason && !node.pruned && node.length < node.targetLength) {
+        const prevLen = node.length;
+        node.length = Math.min(node.targetLength, node.length + effectiveGrowthDays * 0.00055);
+        if (Math.abs(node.length - prevLen) > 0.0004) {
+          geometryDirty = true;
+        }
+      }
+
+      // 3. New bud break & organic ramification (spring flush + back-budding after pruning!)
+      if (
+        isGrowingSeason &&
+        state.nodes.length + newNodes.length < maxNodes &&
+        node.order >= 1 &&
+        node.order <= 4
+      ) {
+        const kids = childCounts.get(node.id) ?? 0;
+        const canSprout =
+          (!node.pruned && kids === 0 && node.length >= node.targetLength * 0.92 && node.ageDays > 45) ||
+          (node.budPotential > 0.72 && kids < 3);
+
+        if (canSprout) {
+          const sproutChance =
+            (node.budPotential > 0.72 ? 0.045 : 0.012) * effectiveGrowthDays;
+          const rand = seededRandom(Math.floor(state.totalSimDays * 13) + node.seed);
+          if (rand() < sproutChance) {
+            // Spawn 1 or 2 paired opposite maple shoots (authentic Acer palmatum opposite branching!)
+            const pairCount = kids === 0 && state.nodes.length + newNodes.length + 2 <= maxNodes ? 2 : 1;
+            for (let p = 0; p < pairCount; p++) {
+              const id = state.nextNodeId++;
+              const side = p === 0 ? 1 : -1;
+              const yaw = side * (0.45 + rand() * 0.35);
+              const pitch = 0.18 + rand() * 0.24;
+              const roll = side * (0.14 + rand() * 0.22);
+              const newLen = Math.max(0.018, node.length * (0.72 + rand() * 0.16));
+              const newRad = Math.max(0.0012, node.radius * 0.64);
+              newNodes.push({
+                id,
+                parentId: node.id,
+                attachT: node.pruned ? 0.72 + rand() * 0.18 : 0.96,
+                baseQuat: eulerToQuatTuple(pitch, yaw, roll),
+                wireBendQuat: { ...IDENTITY_QUAT },
+                woodSet: 1,
+                length: newLen * 0.32, // Starts as small extending spring shoot!
+                targetLength: newLen,
+                radius: newRad,
+                order: node.order + 1,
+                ageDays: 0,
+                vigor: 0.85,
+                pruned: false,
+                cutAgeDays: 999,
+                budPotential: 0.35,
+                wire: null,
+                wireBite: 0,
+                seed: state.seed + id * 173,
+              });
+            }
+            node.budPotential = Math.max(0.2, node.budPotential - 0.55);
+            childCounts.set(node.id, kids + pairCount);
+            geometryDirty = true;
+          }
+        }
+      }
+    }
+
+    if (newNodes.length > 0) {
+      state.nodes.push(...newNodes);
+      geometryDirty = true;
+    }
+
+    // 4. Leonardo da Vinci pipe-model radial thickening (bottom-up thickening over months/years!)
+    if (effectiveGrowthDays > 0.02) {
+      const cambiumGain = effectiveGrowthDays * 0.0000058;
+      // Sort deepest-first (descending order)
+      const byOrder = [...state.nodes].filter((n) => !n.isRoot).sort((a, b) => b.order - a.order);
+      const localKids = new Map<number, TreeNodeData[]>();
+      for (const n of state.nodes) {
+        if (n.parentId !== null && !n.isRoot) {
+          let l = localKids.get(n.parentId);
+          if (!l) {
+            l = [];
+            localKids.set(n.parentId, l);
+          }
+          l.push(n);
+        }
+      }
+
+      for (const n of byOrder) {
+        const oldR = n.radius;
+        const maxCap = n.order === 0 ? 0.032 : n.order === 1 ? 0.016 : n.order === 2 ? 0.009 : 0.005;
+        const kids = localKids.get(n.id);
+        if (!kids || kids.length === 0) {
+          n.radius = Math.min(maxCap, n.radius + cambiumGain * 0.55);
+        } else {
+          // Pipe law: r^2.3 = sum(child_r^2.3)
+          let sumPow = 0;
+          for (const k of kids) sumPow += Math.pow(k.radius, 2.3);
+          const pipeTarget = Math.pow(sumPow, 1 / 2.3) * 1.04;
+          const grown = n.radius + cambiumGain * (n.order === 0 ? 1.35 : 0.95);
+          n.radius = Math.min(maxCap, Math.max(grown, n.radius + (pipeTarget - n.radius) * Math.min(1, effectiveGrowthDays * 0.03)));
+        }
+        if (Math.abs(n.radius - oldR) > 0.00018) {
+          geometryDirty = true;
+        }
+      }
+    }
+
+    return geometryDirty;
+  }
+
+  /**
+   * Prunes a branch node cleanly using the bonsai shears:
+   * - Removes distal subtree (or shortens this segment if cut mid-branch)
+   * - Spawns a 3D falling clipping that tumbles onto the wood table
+   * - Releases apical dominance (boosts back-budding on parent nodes!)
+   */
+  function pruneNode(state: BonsaiSaveState, nodeId: number, cutT = 0.25): boolean {
+    const target = state.nodes.find((n) => n.id === nodeId);
+    if (!target || target.isRoot) return false;
+    // Protect the main lower trunk base so the player cannot erase the entire tree
+    if (target.parentId === null) return false;
+
+    const tf = transforms.get(nodeId);
+    const descendants = new Set(getDescendantIds(nodeId));
+
+    // Spawn a realistic falling wood clipping tumbling from the cut point onto the cedar table!
+    if (tf) {
+      const clipGroup = new THREE.Group();
+      const twigGeo = new THREE.CylinderGeometry(tf.tipRadius, tf.baseRadius, Math.max(0.025, target.length), 7);
+      const twigMesh = new THREE.Mesh(twigGeo, barkMat);
+      twigMesh.castShadow = true;
+      clipGroup.add(twigMesh);
+
+      clipGroup.position.copy(tf.midPos);
+      clipGroup.quaternion.copy(tf.worldQuat);
+      clippingGroup.add(clipGroup);
+
+      clippings.push({
+        mesh: clipGroup,
+        vel: new THREE.Vector3((Math.random() - 0.5) * 0.14, 0.08, (Math.random() - 0.5) * 0.14 + 0.05),
+        angVel: new THREE.Vector3((Math.random() - 0.5) * 7, (Math.random() - 0.5) * 7, (Math.random() - 0.5) * 7),
+        life: 0,
+        maxLife: 7.5,
+        settled: false,
+      });
+    }
+
+    const parent = state.nodes.find((n) => n.id === target.parentId);
+
+    // If cutting past 35% of a substantial segment, keep a short stub & mark pruned; else remove node cleanly!
+    if (cutT > 0.35 && target.length > 0.036 && target.order <= 2) {
+      descendants.delete(nodeId);
+      target.length = Math.max(0.016, target.length * cutT);
+      target.targetLength = target.length;
+      target.pruned = true;
+      target.cutAgeDays = 0;
+      target.budPotential = 1.0; // Triggers vigorous back-budding!
+      state.nodes = state.nodes.filter((n) => !descendants.has(n.id));
+    } else {
+      state.nodes = state.nodes.filter((n) => !descendants.has(n.id));
+      if (parent) {
+        parent.budPotential = Math.min(1.0, parent.budPotential + 0.65);
+        // If parent has no remaining non-root children, mark parent tip pruned with pale cut scar
+        const remainingKids = state.nodes.filter((n) => n.parentId === parent.id && !n.isRoot);
+        if (remainingKids.length === 0) {
+          parent.pruned = true;
+          parent.cutAgeDays = 0;
+        }
+      }
+    }
+
+    // Also boost grandparent bud vigor slightly (authentic auxin release!)
+    if (parent && parent.parentId !== null) {
+      const gp = state.nodes.find((n) => n.id === parent.parentId);
+      if (gp) gp.budPotential = Math.min(1.0, gp.budPotential + 0.35);
+    }
+
+    state.pruneCount += 1;
+    return true;
+  }
+
+  function setHighlight(
+    nodeId: number | null,
+    mode: 'inspect' | 'wire' | 'unwire' | 'bend' | 'trim' | null,
+  ) {
+    if (highlightMesh) {
+      highlightGroup.remove(highlightMesh);
+      highlightMesh.geometry.dispose();
+      highlightMesh = null;
+    }
+    if (nodeId === null || !mode) return;
+    const tf = transforms.get(nodeId);
+    const node = nodeMap.get(nodeId);
+    if (!tf || !node || node.isRoot) return;
+
+    const colors: Record<string, string> = {
+      inspect: '#e0d6c2',
+      wire: '#e68c48',
+      unwire: '#d45f50',
+      bend: '#f2b84b',
+      trim: '#e04f44',
+    };
+    highlightMat.color.set(colors[mode] ?? '#ffffff');
+    highlightMat.opacity = mode === 'trim' ? 0.42 : 0.30;
+
+    const curve = new THREE.CatmullRomCurve3(tf.curvePoints);
+    const tubeGeo = new THREE.TubeGeometry(curve, 10, Math.max(0.0024, tf.baseRadius * 1.24), 8, false);
+    highlightMesh = new THREE.Mesh(tubeGeo, highlightMat);
+    highlightGroup.add(highlightMesh);
+  }
+
+  return {
+    group,
+    hitGroup,
+    transforms,
+    getNodeById,
+    getDescendantIds,
+    rebuildGeometry,
+    updateFoliageAndAnimation,
+    simulateGrowth,
+    pruneNode,
+    setHighlight,
+  };
+}
