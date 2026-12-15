@@ -4,13 +4,7 @@ export type Season = 'spring' | 'summer' | 'autumn' | 'winter';
 
 export type WireGauge = 1.0 | 1.8 | 2.8; // mm
 
-export type TimeSpeed = 0 | 1 | 3600 | 86400 | 604800 | 2592000;
-// 0 = paused
-// 1 = 1x real time (1 sim second per real second)
-// 3600 = 1 hour / sec
-// 86400 = 1 day / sec
-// 604800 = 1 week / sec
-// 2592000 = 1 month (30d) / sec
+export type TimeSpeed = number;
 
 export interface Vec3Tuple {
   x: number;
