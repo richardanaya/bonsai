@@ -929,19 +929,20 @@ export function createBonsaiTreeSystem(
         const b = a + 1;
         const c = (i + 1) * stride + j;
         const d = c + 1;
-        indices.push(a, c, b);
-        indices.push(b, c, d);
+        // Outward-facing CCW winding: (b-a) x (c-a) = (+B) x (+T) = +N (outward)
+        indices.push(a, b, c);
+        indices.push(b, d, c);
       }
     }
 
-    // Close branch tip cleanly
+    // Close branch tip cleanly with outward (+T) normal
     const capCenterIdx = positions.length / 3;
     const tipPt = points[totalSteps];
     positions.push(tipPt.x, tipPt.y, tipPt.z);
     uvs.push(0.5, totalLen * 10);
     const lastRingStart = totalSteps * stride;
     for (let j = 0; j < radialSegs; j++) {
-      indices.push(lastRingStart + j, capCenterIdx, lastRingStart + j + 1);
+      indices.push(lastRingStart + j, lastRingStart + j + 1, capCenterIdx);
     }
 
     const geo = new THREE.BufferGeometry();
@@ -998,10 +999,38 @@ export function createBonsaiTreeSystem(
       }
     }
 
-    // Build seamless spline meshes for every chain starting node
-    for (const node of state.nodes) {
-      if (isContinuation.has(node.id)) continue;
-      if (!transforms.has(node.id)) continue;
+    // Build chains in ascending order (0=trunk -> 1=primary -> 2=secondary -> 3=twig -> roots)
+    // so every lateral child attaches cleanly to its parent's FINAL smoothed centerline spline!
+    const chainStarts = state.nodes
+      .filter((n) => !isContinuation.has(n.id) && transforms.has(n.id))
+      .sort((a, b) => (a.isRoot ? 99 : a.order) - (b.isRoot ? 99 : b.order));
+
+    for (const node of chainStarts) {
+      // Snap lateral child startPos cleanly onto its parent's final smoothed centerline (zero gap or offset!)
+      if (node.parentId !== null) {
+        const parentTf = transforms.get(node.parentId);
+        const selfTf = transforms.get(node.id);
+        if (parentTf && selfTf && parentTf.curvePoints.length >= 2) {
+          const pts = parentTf.curvePoints;
+          const fIdx = Math.max(0, Math.min(pts.length - 1, node.attachT * (pts.length - 1)));
+          const i0 = Math.floor(fIdx);
+          const i1 = Math.min(pts.length - 1, i0 + 1);
+          const snappedStart = pts[i0].clone().lerp(pts[i1], fIdx - i0);
+          const delta = snappedStart.clone().sub(selfTf.startPos);
+          if (delta.lengthSq() > 1e-9) {
+            // Shift this subtree's cached points cleanly so connected children stay attached
+            const shiftIds = getDescendantIds(node.id);
+            for (const sid of shiftIds) {
+              const stf = transforms.get(sid);
+              if (!stf) continue;
+              stf.startPos.add(delta);
+              stf.midPos.add(delta);
+              stf.endPos.add(delta);
+              for (const cp of stf.curvePoints) cp.add(delta);
+            }
+          }
+        }
+      }
 
       const chain: TreeNodeData[] = [node];
       let cur = node;
