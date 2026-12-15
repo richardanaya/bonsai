@@ -1249,10 +1249,12 @@ export function createBonsaiTreeSystem(
       const kids = (childrenMap.get(node.id) ?? []).filter((k) => !k.isRoot);
       const isTerminal = kids.length === 0;
 
-      // Never sprout leaves directly out of trunk segments (order 0) or freshly pruned bare stubs!
+      // Authentic Japanese Maple foliage: leaves ONLY grow on slender, unpruned twigs/sprigs —
+      // never on trunk segments, never on trimmed branches, and never on thick woody interior limbs!
       if (node.order === 0) continue;
-      if (node.pruned && isTerminal) continue;
-      if (node.order === 1 && !isTerminal && node.radius > 0.0042) continue;
+      if (node.pruned) continue;
+      if (node.radius > 0.0038) continue;
+      if (!isTerminal && (node.order < 2 || node.radius > 0.0026)) continue;
 
       // Dense, layered horizontal Japanese Maple foliage pads on twigs; delicate crisp pairs on young sapling shoots!
       const clusterCount =
